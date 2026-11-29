@@ -1,0 +1,40 @@
+services:
+  postgres:
+    image: postgis/postgis:15-3.4-alpine
+    container_name: campusconnect-postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres
+    ports:
+      - "54322:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./supabase/migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    container_name: campusconnect-api
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      APP_ENV: development
+      DEMO_MODE: "true"
+      ALLOW_SYNTHETIC_VERIFICATION: "true"
+      SIMULATED_PAYMENTS_ONLY: "true"
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/postgres
+      JWT_SECRET: local-docker-dev-jwt-secret-min-32-chars
+      API_PORT: 4000
+    ports:
+      - "4000:4000"
+
+volumes:
+  pgdata:

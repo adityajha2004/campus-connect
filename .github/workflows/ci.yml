@@ -1,0 +1,29 @@
+name: CampusConnect CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  unit-and-runtime-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install Python runtime deps
+        run: pip install fastapi uvicorn pydantic
+      - name: Run Node.js Unit & Property-Based Financial Tests
+        run: node --test tests/unit/*.test.mjs
+      - name: Run Integration, Concurrency, Security & Two-User E2E Suites
+        run: |
+          python3 -m unittest discover -s tests/integration -p 'test_*.py' -v
+          python3 -m unittest discover -s tests/concurrency -p 'test_*.py' -v
+          python3 -m unittest discover -s tests/security -p 'test_*.py' -v
+          python3 tests/e2e/two_user_demo.py

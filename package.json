@@ -1,0 +1,32 @@
+{
+  "name": "campus-connect",
+  "version": "1.0.0",
+  "private": true,
+  "description": "CampusConnect — High-Performance Cross-Platform Student-to-Student Service Marketplace MVP",
+  "packageManager": "pnpm@9.12.0",
+  "engines": {
+    "node": ">=18.18.0"
+  },
+  "scripts": {
+    "infra:up": "docker compose up -d",
+    "infra:down": "docker compose down",
+    "db:migrate": "bash scripts/db-migrate.sh",
+    "db:seed": "bash scripts/db-seed.sh",
+    "db:reset": "bash scripts/db-reset.sh",
+    "dev": "pnpm --parallel --filter @campus-connect/api --filter @campus-connect/admin --filter @campus-connect/mobile dev",
+    "dev:api": "pnpm --filter @campus-connect/api dev",
+    "dev:mobile": "pnpm --filter @campus-connect/mobile dev",
+    "dev:admin": "pnpm --filter @campus-connect/admin dev",
+    "dev:local-runtime": "python3 scripts/local_runtime/server.py",
+    "build": "pnpm -r build",
+    "lint": "pnpm -r lint",
+    "typecheck": "pnpm -r typecheck",
+    "test": "node --test tests/unit/*.test.mjs && python3 -m unittest discover -s tests/integration -p 'test_*.py' -v && python3 -m unittest discover -s tests/concurrency -p 'test_*.py' -v && python3 -m unittest discover -s tests/security -p 'test_*.py' -v",
+    "test:unit": "node --test tests/unit/*.test.mjs",
+    "test:integration": "python3 -m unittest discover -s tests/integration -p 'test_*.py' -v",
+    "test:concurrency": "python3 -m unittest discover -s tests/concurrency -p 'test_*.py' -v",
+    "test:security": "python3 -m unittest discover -s tests/security -p 'test_*.py' -v",
+    "test:e2e": "python3 tests/e2e/two_user_demo.py",
+    "benchmark": "python3 tests/performance/benchmark.py"
+  }
+}

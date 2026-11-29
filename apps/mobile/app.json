@@ -1,0 +1,28 @@
+{
+  "expo": {
+    "name": "CampusConnect",
+    "slug": "campus-connect",
+    "version": "1.0.0",
+    "scheme": "campusconnect",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.campusconnect.demo"
+    },
+    "android": {
+      "package": "com.campusconnect.demo",
+      "adaptiveIcon": {
+        "backgroundColor": "#4F46E5"
+      }
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store"
+    ]
+  }
+}
