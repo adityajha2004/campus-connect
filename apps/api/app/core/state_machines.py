@@ -18,7 +18,9 @@ STATE_MACHINES: Dict[str, Dict[str, Set[str]]] = {
     "order": {
         "RESERVED": {"AWAITING_COMMITMENTS", "EXPIRED", "CANCELLED"},
         "AWAITING_COMMITMENTS": {"CONFIRMED", "EXPIRED", "CANCELLED"},
-        "CONFIRMED": {"IN_PROGRESS", "CANCELLED", "DISPUTED"},
+        # A fully committed booking may be mutually cancelled before service starts;
+        # settlement transitions it directly to REFUNDED.
+        "CONFIRMED": {"IN_PROGRESS", "CANCELLED", "DISPUTED", "REFUNDED"},
         "IN_PROGRESS": {"COMPLETION_SUBMITTED", "DISPUTED", "CANCELLED"},
         "COMPLETION_SUBMITTED": {"COMPLETED", "DISPUTED", "SETTLED"},
         "DISPUTED": {"SETTLEMENT_PENDING", "REFUNDED", "COMPLETED", "SETTLED"},
