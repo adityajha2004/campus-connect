@@ -1,8 +1,8 @@
-# CampusConnect — Cross-Platform Student-to-Student Service Marketplace MVP
+# CampusConnect — Cross-Platform Student-to-Student Service Marketplace
 
-**CampusConnect** is a verified, college-oriented student-to-student service marketplace featuring requester-controlled dynamic pricing, dual-sided simulated security deposits, an immutable integer-paise double-entry ledger, 5-stage deterministic bidirectional matching, category-specific Bayesian reputation, realtime private messaging, and an administrative console.
+**CampusConnect** is a verified, college-oriented student-to-student service marketplace featuring requester-controlled dynamic pricing, dual-sided simulated security deposits, an immutable integer-paise double-entry ledger, 5-stage deterministic bidirectional matching, category-specific Bayesian reputation, transactional-outbox realtime event delivery, and an administrative console.
 
-> **Simulation Notice:** All balances, payments, security deposits, and settlements in this MVP are **100% simulated** (non-withdrawable, non-redeemable). No real money is moved and no payment credentials are collected.
+> **Simulation Notice:** All balances, payments, security deposits, and settlements are **100% simulated** (non-withdrawable, non-redeemable). No real money is moved and no payment credentials are collected.
 
 ---
 
@@ -11,90 +11,111 @@
 ```text
 campus-connect/
 ├── apps/
-│   ├── mobile/          # Expo + React Native + Expo Router + TanStack Query (Android / iOS / Web)
-│   ├── api/             # NestJS + TypeScript Modular Monolith REST API + Swagger
-│   └── admin/           # Next.js + TypeScript Administration & Dispute Console
+│   ├── mobile/          # Expo + React Native + Expo Router + TanStack Query
+│   ├── api/             # Python 3.12 + FastAPI Modular Monolith REST API
+│   │   └── app/
+│   │       ├── routers/     # auth, tasks, orders, messaging, matching, admin, ...
+│   │       ├── services/    # ledger, settlements, reputation, matching, events, ...
+│   │       ├── core/        # security, idempotency, state machines, logging
+│   │       ├── database/    # psycopg3 ConnectionPool, migrations
+│   │       └── workers/     # outbox, expiry
+│   └── admin/           # Next.js 14 Administration & Dispute Console
 ├── packages/
-│   ├── config/          # Centralized branding, theme tokens, weights, policies, & ESM engines
+│   ├── config/          # Branding, theme tokens, weights, policies
 │   ├── shared-types/    # Shared TypeScript domain interfaces
 │   └── validation/      # Shared Zod validation schemas
 ├── supabase/
-│   ├── migrations/      # 0001_init_schema.sql, 0002_indexes.sql, 0003_rls_policies.sql
-│   ├── seed.sql         # 3 fictional colleges, 14 approved categories, policy v1
+│   ├── migrations/      # 0001..0005 PostgreSQL migration chain
+│   ├── seed.sql         # 3 fictional colleges, 14 categories, financial policy v1
 │   └── config.toml      # Supabase CLI local configuration
-├── scripts/
-│   ├── local_runtime/   # Zero-external-infra FastAPI + SQLite WAL executable server
-│   └── db-{migrate,seed,reset}.sh
-├── tests/               # unit/, integration/, concurrency/, security/, e2e/, performance/
-├── docs/                # Measured benchmark_results.json
-├── docker-compose.yml   # PostgreSQL/PostGIS + NestJS API local stack
+├── scripts/             # db-migrate, db-seed, db-reset, local_runtime server
+├── tests/               # unit, integration, concurrency, security, financial, realtime, e2e
+├── docker-compose.yml   # PostgreSQL/PostGIS + API local stack
 ├── .github/workflows/   # Automated CI pipeline
 ├── .env.example         # Complete environment configuration template
-└── EXECUTION_STATUS.md  # Transparent component-by-component verification status
+└── EXECUTION_STATUS.md  # Component-by-component verification status
 ```
 
 ---
 
 ## Quick Start
 
-### Option A: Zero-Infra Local Runtime (Fastest — runs immediately on any machine with Python 3.11 + Node 18)
+### Prerequisites
+
+- **Python** 3.11+ with `psycopg[binary]`, `fastapi`, `uvicorn`, `pyjwt`, `bcrypt`
+- **Node.js** >= 18.18 with `pnpm` 9.x
+- **Docker Desktop** (for Supabase local PostgreSQL) or a remote PostgreSQL 15+ instance
+
+### Local Development
 
 ```bash
 cp .env.example .env
 
-# 1. Start the live persistent REST API + Swagger (/docs) + Realtime SSE
-python3 scripts/local_runtime/server.py
-# API listens on http://0.0.0.0:4000/api/v1  |  Swagger UI: http://localhost:4000/docs
+# 1. Start PostgreSQL via Supabase local
+npx supabase start        # PostgreSQL on :54322, Studio on :54323
 
-# 2. Run ALL automated test suites (unit, integration, concurrency, security, 7-scenario E2E)
-pnpm test
-pnpm test:e2e
+# 2. Apply migrations and seed data
+pnpm db:migrate
+pnpm db:seed
 
-# 3. Run performance benchmarks (100 / 1,000 / 10,000 synthetic users)
-pnpm benchmark
-```
+# 3. Start the FastAPI backend
+python scripts/local_runtime/server.py
+# API: http://0.0.0.0:4000/api/v1  |  Swagger: http://localhost:4000/docs
 
-### Option B: Full TypeScript / PostgreSQL / Expo / Next.js Stack
+# 4. Run ALL automated test suites
+pnpm test                 # unit + integration + concurrency + security + financial + realtime
 
-**Prerequisites:** Node.js >= 18.18, `pnpm` 9.x, Docker Desktop (or Supabase CLI), and Expo Go on your phone.
-
-```bash
-cp .env.example .env
-pnpm install
-pnpm infra:up          # Starts PostGIS PostgreSQL + NestJS API container
-pnpm db:migrate        # Applies 0001_init_schema.sql, 0002_indexes.sql, 0003_rls_policies.sql
-pnpm db:seed           # Seeds 3 demo colleges, 14 categories, and financial policy v1
-pnpm dev               # Starts NestJS API (:4000), Admin Portal (:3000), and Expo Mobile (:8081)
+# 5. Start mobile and admin
+pnpm dev:mobile           # Expo on :8081
+pnpm dev:admin            # Next.js admin on :3000
 ```
 
 ---
 
-## Two-Device Founder Testing (LAN & Hosted)
+## Test Suites
+
+| Suite | Command | Tests | What it covers |
+|---|---|---|---|
+| Unit | `pnpm test:unit` | 10 | Integer-paise rounding, settlement scenarios, Bayesian reputation, matching, state machines |
+| Integration | `pnpm test:integration` | 3 | Full marketplace lifecycle, visibility scopes, admin reconciliation (against PostgreSQL) |
+| Concurrency | `pnpm test:concurrency` | 4 | 25-thread atomic acceptance, price-vs-acceptance races, `FOR UPDATE SKIP LOCKED` |
+| Security | `pnpm test:security` | 2 | Refresh-token family rotation, reuse detection, secure reset, RLS privilege checks |
+| Financial | `pnpm test:financial` | 2 | Property-based transaction conservation, partial commitments, zero-deposit handling |
+| Realtime | `pnpm test:realtime` | 1 | Outbox rollback suppression, SSE ticket auth, recipient isolation, catchup replay |
+| E2E | `pnpm test:e2e` | 10 | 10-scenario two-user full demonstration workflow |
+
+---
+
+## Two-Device Founder Testing
 
 ### Local Wi-Fi (Two Phones via Expo Go)
-1. Find your computer's LAN IP (e.g., `192.168.1.50`). **Never** use `localhost` for physical phones.
+1. Find your LAN IP (e.g., `192.168.1.50`). **Never** use `localhost` for physical phones.
 2. Set `EXPO_PUBLIC_API_URL=http://192.168.1.50:4000/api/v1` in `apps/mobile/.env`.
-3. Start the API on `0.0.0.0:4000` (`pnpm dev:local-runtime` or `pnpm dev:api`).
-4. Start Expo (`pnpm dev:mobile`) and scan the QR code from **two separate devices** using Expo Go.
-5. Founder A and Founder B register independent accounts with invite code `FOUNDERS-2026`, tap **Complete Demo Verification** in the Profile tab (starting with ₹5,000 simulated balance each), and walk through publishing, discovering, increasing price, accepting, confirming simulated payment & 10% security deposit, chatting, completing, settling, and reviewing.
+3. Start the API on `0.0.0.0:4000`.
+4. Start Expo (`pnpm dev:mobile`) and scan the QR code from **two separate devices**.
+5. Register with invite code `FOUNDERS-2026`, complete demo verification (₹5,000 simulated balance), and walk through the full marketplace flow.
 
 ### Hosted Private Demonstration
-1. Provision a free Supabase project and apply `supabase/migrations/*.sql` + `supabase/seed.sql`.
-2. Deploy `apps/api/Dockerfile` to any Docker-compatible host (Render, Fly.io, Railway) over HTTPS with `DEMO_MODE=true`, `ALLOW_SYNTHETIC_VERIFICATION=true`, and `SIMULATED_PAYMENTS_ONLY=true`.
+1. Provision a Supabase project and apply `supabase/migrations/*.sql` + `supabase/seed.sql`.
+2. Deploy `apps/api/Dockerfile` over HTTPS with `DEMO_MODE=true`, `ALLOW_SYNTHETIC_VERIFICATION=true`, and `SIMULATED_PAYMENTS_ONLY=true`.
 3. Deploy `apps/admin` to Vercel with `NEXT_PUBLIC_API_URL=https://<your-api>/api/v1`.
 4. Build preview binaries via Expo EAS: `cd apps/mobile && eas build --profile preview --platform android`.
 
 ---
 
-## Pushing to Your GitHub Repository
+## Architecture Highlights
 
-```bash
-git remote add origin https://github.com/adityajha2004/campus-connect.git
-git push -u origin main
-```
+- **Backend:** Python 3.12 + FastAPI modular monolith (single authoritative backend in `apps/api/app/`)
+- **Database:** PostgreSQL 15 via `psycopg3` ConnectionPool — zero SQLite fallbacks
+- **Finances:** Integer paise, integer basis points (10,000 = 100%), `HALF_UP_INTEGER_PAISE` rounding
+- **Auth:** JWT access + refresh tokens with family rotation and reuse detection; bcrypt password hashing
+- **Realtime:** Transactional outbox → PostgreSQL `LISTEN/NOTIFY` → SSE with short-lived (60s) single-use tickets
+- **Concurrency:** `FOR UPDATE SKIP LOCKED` for atomic task acceptance and outbox processing
+- **Matching:** 5-stage deterministic scoring (category, skill, proximity, availability, reputation)
 
 ---
 
-## Troubleshooting & Known Limitations
-- **Offline Build Sandbox:** Because the build VM had outbound internet disabled, `pnpm install`, `docker compose up`, and `eas build` could not download remote packages inside the sandbox. All algorithms, REST API endpoints, atomic concurrency controls, double-entry ledger invariants, 7-scenario two-user E2E flows, and 10K-user benchmarks were executed and verified live via Node.js v18 and the included FastAPI + SQLite WAL runtime (`scripts/local_runtime/server.py`).
-- **Default Demo Admin Account:** `admin@campusconnect.demo` / `AdminDemo123!` (demo mode only; strictly blocked when `APP_ENV=production`).
+## Default Demo Credentials
+
+- **Admin:** `admin@campusconnect.demo` / `AdminDemo123!` (demo mode only; blocked when `APP_ENV=production`)
+- **Invite Code:** `FOUNDERS-2026` (pre-seeded, limited uses)

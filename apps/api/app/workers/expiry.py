@@ -1,78 +1,172 @@
-"""Worker that expires overdue reservations (releasing single-sided commitments) and expired open tasks."""
-import sqlite3
-import uuid
-from typing import Dict
+"""
+Durable PostgreSQL worker for:
+1. Expiring overdue reservations (`RESERVED` / `AWAITING_COMMITMENTS`), releasing ONLY actual
+   committed funds (including optional requester fees), and reopening valid tasks.
+2. Expiring overdue `OPEN` tasks.
+3. Tracking completion-review deadlines without wrongly penalizing providers for requester silence.
+Safe for concurrent multi-worker execution via `FOR UPDATE SKIP LOCKED`.
+"""
+from __future__ import annotations
 
-from app.core.security import iso_now
-from app.services.ledger import emit_notification, ensure_account, post_double_entry
+from datetime import datetime, timezone
+from typing import Any, Dict
+
+import psycopg
+
+from app.core.state_machines import assert_transition
+from app.services.events import emit_notification, enqueue_outbox_event
+from app.services.settlements import release_incomplete_commitments
 
 
-def expire_overdue_reservations_and_tasks(conn: sqlite3.Connection) -> Dict[str, int]:
-    """
-    Runs inside an active BEGIN IMMEDIATE transaction.
-    1. Expires AWAITING_COMMITMENTS orders past reservation_expires_at, releasing any
-       single-sided confirmed payment or deposit via balanced double-entry ledger,
-       and reopens the task if the task itself has not expired.
-    2. Expires OPEN tasks past expires_at.
-    """
-    now = iso_now()
+def expire_overdue_reservations_and_tasks(
+    conn: psycopg.Connection[Any],
+    *,
+    batch_size: int = 50,
+) -> Dict[str, int]:
+    now = datetime.now(timezone.utc)
     expired_orders = 0
     reopened_tasks = 0
 
     overdue_orders = conn.execute(
-        "SELECT * FROM orders WHERE status IN ('RESERVED','AWAITING_COMMITMENTS') AND reservation_expires_at <= ?",
-        (now,),
+        """
+        SELECT * FROM orders
+        WHERE status IN ('RESERVED', 'AWAITING_COMMITMENTS')
+          AND reservation_expires_at <= %s
+        ORDER BY reservation_expires_at ASC
+        LIMIT %s
+        FOR UPDATE SKIP LOCKED
+        """,
+        (now, batch_size),
     ).fetchall()
 
     for o in overdue_orders:
-        oid = o["id"]
-        p = conn.execute("SELECT * FROM payments WHERE order_id = ?", (oid,)).fetchone()
-        d = conn.execute("SELECT * FROM security_deposits WHERE order_id = ?", (oid,)).fetchone()
+        oid = str(o["id"])
+        assert_transition("order", o["status"], "EXPIRED")
+        release_incomplete_commitments(
+            conn,
+            o,
+            tx_prefix="RESERVATION_EXPIRED",
+            reason="Reservation window expired before both commitments confirmed",
+        )
 
-        if p and p["status"] == "CONFIRMED":
-            req_acct = ensure_account(conn, f"USER:{o['requester_id']}:AVAILABLE", "USER_AVAILABLE", owner_user_id=o["requester_id"])
-            svc_esc = ensure_account(conn, f"ORDER:{oid}:SERVICE_ESCROW", "ORDER_SERVICE_ESCROW", order_id=oid)
-            post_double_entry(
-                conn, "RESERVATION_EXPIRED_RELEASE_PAYMENT",
-                f"Release requester payment after reservation expiry for order {oid}",
-                [
-                    {"account_id": svc_esc, "entry_type": "DEBIT", "amount_paise": p["amount_paise"]},
-                    {"account_id": req_acct, "entry_type": "CREDIT", "amount_paise": p["amount_paise"]},
-                ],
-                order_id=oid, idempotency_key=f"exp-rel-pay-{oid}",
-            )
-            conn.execute("UPDATE payments SET status = 'RELEASED' WHERE order_id = ?", (oid,))
-
-        if d and d["status"] == "HELD_IN_SIMULATION":
-            prov_acct = ensure_account(conn, f"USER:{o['provider_id']}:AVAILABLE", "USER_AVAILABLE", owner_user_id=o["provider_id"])
-            dep_esc = ensure_account(conn, f"ORDER:{oid}:DEPOSIT_ESCROW", "ORDER_DEPOSIT_ESCROW", order_id=oid)
-            post_double_entry(
-                conn, "RESERVATION_EXPIRED_RELEASE_DEPOSIT",
-                f"Release provider deposit after reservation expiry for order {oid}",
-                [
-                    {"account_id": dep_esc, "entry_type": "DEBIT", "amount_paise": d["amount_paise"]},
-                    {"account_id": prov_acct, "entry_type": "CREDIT", "amount_paise": d["amount_paise"]},
-                ],
-                order_id=oid, idempotency_key=f"exp-rel-dep-{oid}",
-            )
-            conn.execute("UPDATE security_deposits SET status = 'RELEASED', resolved_at = ? WHERE order_id = ?", (now, oid))
-
-        conn.execute("UPDATE orders SET status = 'EXPIRED', updated_at = ? WHERE id = ?", (now, oid))
+        conn.execute("UPDATE orders SET status = 'EXPIRED', updated_at = NOW() WHERE id = %s", (oid,))
         conn.execute(
-            "INSERT INTO order_status_history (id, order_id, from_status, to_status, reason, created_at) VALUES (?,?,?,?,?,?)",
-            (str(uuid.uuid4()), oid, o["status"], "EXPIRED", "Reservation window expired before both commitments confirmed", now),
+            """
+            INSERT INTO order_status_history (order_id, from_status, to_status, reason)
+            VALUES (%s, %s, 'EXPIRED', 'Reservation window expired before both commitments confirmed')
+            """,
+            (oid, o["status"]),
         )
         expired_orders += 1
 
-        task = conn.execute("SELECT id, expires_at FROM tasks WHERE id = ?", (o["task_id"],)).fetchone()
-        if task and task["expires_at"] > now:
-            conn.execute("UPDATE tasks SET status = 'OPEN', updated_at = ? WHERE id = ?", (now, task["id"]))
-            reopened_tasks += 1
-        elif task:
-            conn.execute("UPDATE tasks SET status = 'EXPIRED', updated_at = ? WHERE id = ?", (now, task["id"]))
+        task = conn.execute(
+            "SELECT id, status, expires_at FROM tasks WHERE id = %s FOR UPDATE",
+            (o["task_id"],),
+        ).fetchone()
+        if task:
+            if task["expires_at"] > now:
+                assert_transition("task", task["status"], "OPEN")
+                conn.execute("UPDATE tasks SET status = 'OPEN', updated_at = NOW() WHERE id = %s", (task["id"],))
+                reopened_tasks += 1
+            else:
+                assert_transition("task", task["status"], "EXPIRED")
+                conn.execute("UPDATE tasks SET status = 'EXPIRED', updated_at = NOW() WHERE id = %s", (task["id"],))
 
-        emit_notification(conn, o["requester_id"], "RESERVATION_EXPIRED", "Reservation Expired", "Dual commitments were not completed in time. Any confirmed amount has been released.", {"orderId": oid}, dedupe_key=f"exp-req-{oid}")
-        emit_notification(conn, o["provider_id"], "RESERVATION_EXPIRED", "Reservation Expired", "Dual commitments were not completed in time. Any confirmed deposit has been released.", {"orderId": oid}, dedupe_key=f"exp-prov-{oid}")
+        emit_notification(
+            conn,
+            str(o["requester_id"]),
+            "RESERVATION_EXPIRED",
+            "Reservation Expired",
+            "Dual commitments were not completed in time. Any confirmed amount has been released.",
+            {"orderId": oid},
+            dedupe_key=f"exp-req-{oid}",
+        )
+        emit_notification(
+            conn,
+            str(o["provider_id"]),
+            "RESERVATION_EXPIRED",
+            "Reservation Expired",
+            "Dual commitments were not completed in time. Any confirmed deposit has been released.",
+            {"orderId": oid},
+            dedupe_key=f"exp-prov-{oid}",
+        )
+        enqueue_outbox_event(
+            conn,
+            event_type="RESERVATION_EXPIRED",
+            aggregate_type="ORDER",
+            aggregate_id=oid,
+            payload={"orderId": oid, "status": "EXPIRED", "taskId": str(o["task_id"])},
+            recipient_user_ids=[str(o["requester_id"]), str(o["provider_id"])],
+        )
 
-    cur = conn.execute("UPDATE tasks SET status = 'EXPIRED', updated_at = ? WHERE status = 'OPEN' AND expires_at <= ?", (now, now))
-    return {"expiredOrders": expired_orders, "reopenedTasks": reopened_tasks, "expiredTasks": cur.rowcount}
+    # Expire overdue OPEN tasks in bounded batches
+    expired_tasks_rows = conn.execute(
+        """
+        WITH target AS (
+          SELECT id, requester_id FROM tasks
+          WHERE status = 'OPEN' AND expires_at <= %s
+          ORDER BY expires_at ASC
+          LIMIT %s
+          FOR UPDATE SKIP LOCKED
+        )
+        UPDATE tasks t
+        SET status = 'EXPIRED', updated_at = NOW()
+        FROM target
+        WHERE t.id = target.id
+        RETURNING t.id, t.requester_id
+        """,
+        (now, batch_size),
+    ).fetchall()
+    for row in expired_tasks_rows:
+        enqueue_outbox_event(
+            conn,
+            event_type="TASK_EXPIRED",
+            aggregate_type="TASK",
+            aggregate_id=str(row["id"]),
+            payload={"taskId": str(row["id"]), "status": "EXPIRED"},
+            recipient_user_ids=[str(row["requester_id"])],
+        )
+
+    # Completion-review deadline reminders / admin escalation (NEVER penalizes provider for requester silence)
+    review_overdue = conn.execute(
+        """
+        SELECT id, requester_id, provider_id FROM orders
+        WHERE status = 'COMPLETION_SUBMITTED'
+          AND completion_review_deadline_at IS NOT NULL
+          AND completion_review_deadline_at <= %s
+        ORDER BY completion_review_deadline_at ASC
+        LIMIT %s
+        FOR UPDATE SKIP LOCKED
+        """,
+        (now, batch_size),
+    ).fetchall()
+    review_reminders = 0
+    for r in review_overdue:
+        oid = str(r["id"])
+        notif = emit_notification(
+            conn,
+            str(r["requester_id"]),
+            "COMPLETION_REVIEW_DEADLINE_REACHED",
+            "Completion Review Deadline Reached",
+            "Please confirm completion or open a dispute for admin review.",
+            {"orderId": oid},
+            dedupe_key=f"rev-dead-req-{oid}",
+        )
+        if notif:
+            review_reminders += 1
+        emit_notification(
+            conn,
+            str(r["provider_id"]),
+            "COMPLETION_REVIEW_DEADLINE_REACHED",
+            "Completion Review Pending",
+            "Review window elapsed; requester or admin review is pending without provider penalty.",
+            {"orderId": oid},
+            dedupe_key=f"rev-dead-prov-{oid}",
+        )
+
+    return {
+        "expiredOrders": expired_orders,
+        "reopenedTasks": reopened_tasks,
+        "expiredTasks": len(expired_tasks_rows),
+        "reviewDeadlinesNotified": review_reminders,
+    }

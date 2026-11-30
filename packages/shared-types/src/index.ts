@@ -69,19 +69,32 @@ export interface College {
   syntheticZones: Array<{ code: string; name: string; lat: number; lng: number }>;
 }
 
+export interface AvailabilityWindow {
+  id: string;
+  startAt: string;
+  endAt: string;
+  isRecurring: boolean;
+}
+
 export interface StudentProfile {
   id: string;
+  email?: string;
   displayName: string;
   collegeId: string;
-  collegeName?: string;
+  collegeName?: string | null;
+  collegeCity?: string | null;
+  collegeZones?: Array<{ code: string; name: string; lat: number; lng: number }>;
   department?: string | null;
   graduationYear?: number | null;
   role: UserRole;
   verificationStatus: VerificationStatus;
   availabilityStatus: AvailabilityStatus;
+  maxConcurrentCommitments?: number;
   skills: string[];
   categoryIds: string[];
   syntheticZoneCode?: string | null;
+  availabilityWindows?: AvailabilityWindow[];
+  simulatedBalancePaise?: number;
   overallRating: number;
   overallReviewCount: number;
   completedOrdersCount: number;
@@ -107,6 +120,8 @@ export interface ServiceTask {
   id: string;
   requesterId: string;
   categoryId: string;
+  categoryName?: string | null;
+  collegeName?: string | null;
   title: string;
   description: string;
   requiredSkills: string[];
@@ -124,6 +139,9 @@ export interface ServiceTask {
   selectedCollegeIds?: string[];
   categoryFields: Record<string, unknown>;
   status: TaskStatus;
+  estimatedDepositPaise?: number;
+  matchScore?: number;
+  distanceKm?: number | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -146,11 +164,13 @@ export interface RecommendedProvider {
   collegeName: string;
   categoryId: string;
   categoryRating: number;
+  bayesianRating: number;
   categoryReviewCount: number;
   categoryCompletedCount: number;
   skills: string[];
   availabilityStatus: AvailabilityStatus;
   proximityBand: string;
+  syntheticDistanceKm?: number | null;
   completionReliability: number;
   matchScore: number;
   featureBreakdown: Record<string, number>;
@@ -176,13 +196,20 @@ export interface Order {
   providerId: string;
   categoryId: string;
   status: OrderStatus;
+  serviceTitle?: string;
+  acceptedPricePaise?: number;
+  depositAmountPaise?: number;
   paymentStatus: PaymentStatus;
   depositStatus: DepositStatus;
-  terms: OrderTermsSnapshot;
+  conversationId?: string | null;
+  terms?: OrderTermsSnapshot | null;
   reservationExpiresAt: string;
+  scheduledStartAt: string;
+  scheduledEndAt: string;
   startedAt?: string | null;
   completionSubmittedAt?: string | null;
   completionNotes?: string | null;
+  completionReviewDeadlineAt?: string | null;
   completedAt?: string | null;
   settledAt?: string | null;
   createdAt: string;
@@ -191,10 +218,14 @@ export interface Order {
 export interface FinancialSummary {
   orderId: string;
   isSimulated: true;
+  orderStatus: OrderStatus;
   acceptedPricePaise: number;
   providerDepositPaise: number;
   successCommissionPaise: number;
+  expectedCommitmentsPaise: number;
   totalCommittedPaise: number;
+  actualCommittedPaise: number;
+  outcome: string;
   requesterRefundPaise: number;
   requesterCompensationPaise: number;
   providerServiceEarningsPaise: number;
@@ -202,19 +233,19 @@ export interface FinancialSummary {
   providerTotalPayoutPaise: number;
   platformSuccessAllocationPaise: number;
   platformDefaultAllocationPaise: number;
+  releasedBeforeSettlementPaise: number;
   remainingHeldPaise: number;
   conservationVerified: boolean;
 }
 
-export interface LedgerEntry {
+export interface LedgerTransactionItem {
   id: string;
   transactionGroupId: string;
   orderId?: string | null;
-  accountCode: string;
-  userId?: string | null;
   entryType: 'DEBIT' | 'CREDIT';
   amountPaise: number;
   transactionType: string;
+  description: string;
   policyVersion: string;
   createdAt: string;
 }
@@ -223,6 +254,7 @@ export interface ChatMessage {
   id: string;
   conversationId: string;
   senderId: string;
+  senderName?: string;
   clientMessageId: string;
   body: string;
   createdAt: string;
@@ -236,5 +268,15 @@ export interface NotificationItem {
   body: string;
   payload: Record<string, unknown>;
   isRead: boolean;
+  createdAt: string;
+}
+
+export interface RealtimeOutboxEvent {
+  id: string;
+  sequenceNo: number;
+  eventType: string;
+  aggregateType: string;
+  aggregateId: string;
+  payload: Record<string, unknown>;
   createdAt: string;
 }

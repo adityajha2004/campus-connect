@@ -1,20 +1,113 @@
-import { getToken } from './storage';
+import { clearToken, getRefreshToken, getToken, saveSession } from './storage';
 
-const API_BASE = process.env.EXPO_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
+export const API_BASE = process.env.EXPO_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
 
-export async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
+const REQUEST_TIMEOUT_MS = 15000;
+let refreshInFlight: Promise<string | null> | null = null;
+let onUnauthorizedHandler: (() => void) | null = null;
+
+export function setOnUnauthorizedHandler(fn: (() => void) | null): void {
+  onUnauthorizedHandler = fn;
+}
+
+export class ApiError extends Error {
+  status: number;
+  details: any;
+  constructor(status: number, message: string, details?: any) {
+    super(message);
+    this.status = status;
+    this.details = details;
+  }
+}
+
+async function rawFetch(path: string, options: RequestInit, token: string | null): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...(options.headers as Record<string, string>),
+    };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    return await fetch(`${API_BASE}${path}`, {
+      ...options,
+      headers,
+      signal: options.signal || controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function performSingleFlightRefresh(): Promise<string | null> {
+  if (refreshInFlight) return refreshInFlight;
+  refreshInFlight = (async () => {
+    try {
+      const rt = await getRefreshToken();
+      if (!rt) return null;
+      const res = await rawFetch(
+        '/auth/refresh',
+        { method: 'POST', body: JSON.stringify({ refreshToken: rt }) },
+        null,
+      );
+      if (!res.ok) {
+        await clearToken();
+        onUnauthorizedHandler?.();
+        return null;
+      }
+      const data: any = await res.json();
+      const nextAccess = data.accessToken || data.token;
+      const nextRefresh = data.refreshToken || rt;
+      if (!nextAccess) {
+        await clearToken();
+        onUnauthorizedHandler?.();
+        return null;
+      }
+      await saveSession(nextAccess, nextRefresh);
+      return nextAccess;
+    } catch {
+      return null;
+    } finally {
+      refreshInFlight = null;
+    }
+  })();
+  return refreshInFlight;
+}
+
+export async function apiFetch<T>(
+  path: string,
+  options: RequestInit & { skipAuthRefresh?: boolean } = {},
+): Promise<T> {
   const token = await getToken();
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    ...(options.headers as Record<string, string>),
-  };
-  if (token) headers.Authorization = `Bearer ${token}`;
+  let res = await rawFetch(path, options, token);
 
-  const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
+  if (res.status === 401 && !options.skipAuthRefresh && !path.startsWith('/auth/')) {
+    const newAccess = await performSingleFlightRefresh();
+    if (newAccess) {
+      res = await rawFetch(path, options, newAccess);
+    }
+  }
+
   const text = await res.text();
-  const data = text ? JSON.parse(text) : null;
+  let data: any = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = { detail: text };
+  }
+
   if (!res.ok) {
-    throw new Error(data?.detail?.message || data?.detail || data?.message || `HTTP ${res.status}`);
+    if (res.status === 401 && !path.startsWith('/auth/')) {
+      await clearToken();
+      onUnauthorizedHandler?.();
+    }
+    const msg =
+      data?.error?.message ||
+      data?.detail?.message ||
+      (typeof data?.detail === 'string' ? data.detail : null) ||
+      data?.message ||
+      `HTTP ${res.status}`;
+    throw new ApiError(res.status, msg, data?.detail || data?.error?.details);
   }
   return data as T;
 }

@@ -1,27 +1,63 @@
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 
-const TOKEN_KEY = 'campusconnect_auth_token';
+const ACCESS_KEY = 'campusconnect_access_token';
+const REFRESH_KEY = 'campusconnect_refresh_token';
+const SEQ_KEY = 'campusconnect_last_event_seq';
 
-export async function saveToken(token: string): Promise<void> {
-  if (Platform.OS === 'web') {
-    window.localStorage.setItem(TOKEN_KEY, token);
+async function setItem(key: string, val: string): Promise<void> {
+  if (Platform.OS === 'web' && typeof window !== 'undefined') {
+    window.localStorage.setItem(key, val);
     return;
   }
-  await SecureStore.setItemAsync(TOKEN_KEY, token);
+  await SecureStore.setItemAsync(key, val);
+}
+
+async function getItem(key: string): Promise<string | null> {
+  if (Platform.OS === 'web' && typeof window !== 'undefined') {
+    return window.localStorage.getItem(key);
+  }
+  return SecureStore.getItemAsync(key);
+}
+
+async function removeItem(key: string): Promise<void> {
+  if (Platform.OS === 'web' && typeof window !== 'undefined') {
+    window.localStorage.removeItem(key);
+    return;
+  }
+  await SecureStore.deleteItemAsync(key);
+}
+
+export async function saveSession(accessToken: string, refreshToken?: string | null): Promise<void> {
+  await setItem(ACCESS_KEY, accessToken);
+  if (refreshToken) {
+    await setItem(REFRESH_KEY, refreshToken);
+  }
+}
+
+export async function saveToken(token: string): Promise<void> {
+  await setItem(ACCESS_KEY, token);
 }
 
 export async function getToken(): Promise<string | null> {
-  if (Platform.OS === 'web') {
-    return window.localStorage.getItem(TOKEN_KEY);
-  }
-  return SecureStore.getItemAsync(TOKEN_KEY);
+  return getItem(ACCESS_KEY);
+}
+
+export async function getRefreshToken(): Promise<string | null> {
+  return getItem(REFRESH_KEY);
 }
 
 export async function clearToken(): Promise<void> {
-  if (Platform.OS === 'web') {
-    window.localStorage.removeItem(TOKEN_KEY);
-    return;
-  }
-  await SecureStore.deleteItemAsync(TOKEN_KEY);
+  await removeItem(ACCESS_KEY);
+  await removeItem(REFRESH_KEY);
+  await removeItem(SEQ_KEY);
+}
+
+export async function getLastEventSeq(): Promise<number> {
+  const v = await getItem(SEQ_KEY);
+  return v && /^\d+$/.test(v) ? Number(v) : 0;
+}
+
+export async function setLastEventSeq(seq: number): Promise<void> {
+  await setItem(SEQ_KEY, String(seq));
 }

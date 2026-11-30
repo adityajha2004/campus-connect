@@ -3,9 +3,9 @@ services:
     image: postgis/postgis:15-3.4-alpine
     container_name: campusconnect-postgres
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: postgres
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-postgres}
     ports:
       - "54322:5432"
     volumes:
@@ -25,15 +25,50 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      APP_ENV: development
-      DEMO_MODE: "true"
-      ALLOW_SYNTHETIC_VERIFICATION: "true"
+      APP_ENV: ${APP_ENV:-development}
+      DEMO_MODE: ${DEMO_MODE:-true}
+      ALLOW_SYNTHETIC_VERIFICATION: ${ALLOW_SYNTHETIC_VERIFICATION:-true}
       SIMULATED_PAYMENTS_ONLY: "true"
-      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/postgres
-      JWT_SECRET: local-docker-dev-jwt-secret-min-32-chars
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-postgres}
+      JWT_SECRET: ${JWT_SECRET:-local-docker-dev-jwt-secret-min-32-chars}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://localhost:8081,http://localhost:19006}
+      DEMO_ADMIN_PASSWORD: ${DEMO_ADMIN_PASSWORD:-}
+      DEMO_INVITE_CODE: ${DEMO_INVITE_CODE:-}
       API_PORT: 4000
     ports:
       - "4000:4000"
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:4000/api/v1/health/ready')\""]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    container_name: campusconnect-worker
+    command: ["python3", "-m", "app.workers.runner"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      DEMO_MODE: ${DEMO_MODE:-true}
+      ALLOW_SYNTHETIC_VERIFICATION: ${ALLOW_SYNTHETIC_VERIFICATION:-true}
+      SIMULATED_PAYMENTS_ONLY: "true"
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-postgres}
+      JWT_SECRET: ${JWT_SECRET:-local-docker-dev-jwt-secret-min-32-chars}
+      WORKER_HEARTBEAT_FILE: /tmp/campusconnect-worker-heartbeat
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import os,time; p='/tmp/campusconnect-worker-heartbeat'; assert os.path.exists(p) and (time.time()-os.path.getmtime(p))<30\""]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
 
 volumes:
   pgdata:

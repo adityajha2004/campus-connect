@@ -7,7 +7,7 @@ export const registerSchema = z.object({
   collegeId: z.string().uuid(),
   department: z.string().max(80).optional(),
   graduationYear: z.number().int().min(2024).max(2035).optional(),
-  inviteCode: z.string().min(4).max(64).optional(),
+  inviteCode: z.string().min(4).max(64),
 });
 
 export const loginSchema = z.object({
@@ -40,17 +40,16 @@ export const increasePriceSchema = z.object({
 
 export const acceptTaskSchema = z.object({
   expectedPriceVersion: z.number().int().min(1),
-  idempotencyKey: z.string().min(8).max(128),
+  idempotencyKey: z.string().min(6).max(128),
 });
 
 export const commitmentSchema = z.object({
-  idempotencyKey: z.string().min(8).max(128),
+  idempotencyKey: z.string().min(6).max(128),
   acceptedTerms: z.literal(true),
 });
 
 export const submitCompletionSchema = z.object({
-  completionNotes: z.string().min(5).max(1500),
-  evidenceSummary: z.string().max(1000).optional(),
+  completionNotes: z.string().min(3).max(1500),
 });
 
 export const createReviewSchema = z.object({
@@ -60,17 +59,18 @@ export const createReviewSchema = z.object({
 });
 
 export const createDisputeSchema = z.object({
-  reason: z.string().min(10).max(1500),
+  reason: z.string().min(5).max(1500),
   evidenceSummary: z.string().max(1500).optional(),
+  idempotencyKey: z.string().min(6).max(128).optional(),
 });
 
 export const resolveDisputeSchema = z.object({
   outcome: z.enum(['RESOLVED_PROVIDER_DEFAULT', 'RESOLVED_SUCCESS', 'RESOLVED_NO_FAULT']),
-  resolutionReason: z.string().min(10).max(1500),
-  idempotencyKey: z.string().min(8).max(128),
+  resolutionReason: z.string().min(5).max(1500),
+  idempotencyKey: z.string().min(6).max(128),
 });
 
 export const sendMessageSchema = z.object({
-  clientMessageId: z.string().min(8).max(128),
+  clientMessageId: z.string().min(4).max(128),
   body: z.string().min(1).max(2000),
 });
