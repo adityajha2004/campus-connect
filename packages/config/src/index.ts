@@ -5,7 +5,9 @@
  */
 
 export const BRANDING = {
-  appName: process.env.APP_NAME || 'CampusConnect',
+  appName:
+    (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.APP_NAME ||
+    'CampusConnect',
   tagline: 'Verified student-to-student services, priced by you.',
   supportEmail: 'support@campusconnect.demo',
   currency: 'INR',

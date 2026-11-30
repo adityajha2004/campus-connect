@@ -2,30 +2,32 @@
   "name": "campus-connect",
   "version": "3.0.0",
   "private": true,
-  "description": "CampusConnect — Consolidated Cross-Platform Student-to-Student Service Marketplace MVP (V3.0)",
+  "description": "CampusConnect — Consolidated Cross-Platform Student-to-Student Service Marketplace MVP",
   "packageManager": "pnpm@9.12.0",
   "engines": {
     "node": ">=18.18.0"
   },
   "scripts": {
+    "bootstrap": "pnpm install --frozen-lockfile && node scripts/run-python.mjs -m pip install -r apps/api/requirements-dev.lock.txt && node scripts/run-python.mjs -m pip install --no-deps -e ./apps/api",
     "infra:up": "docker compose up -d",
     "infra:down": "docker compose down",
     "db:migrate": "bash scripts/db-migrate.sh",
     "db:seed": "bash scripts/db-seed.sh",
     "db:reset": "bash scripts/db-reset.sh",
     "dev": "pnpm --parallel --filter @campus-connect/admin --filter @campus-connect/mobile dev",
-    "dev:api": "uvicorn app.main:app --app-dir apps/api --host 0.0.0.0 --port 4000 --reload",
+    "dev:api": "node scripts/run-python.mjs -m uvicorn app.main:app --app-dir apps/api --host 0.0.0.0 --port 4000 --reload",
     "dev:mobile": "pnpm --filter @campus-connect/mobile dev",
     "dev:admin": "pnpm --filter @campus-connect/admin dev",
-    "dev:local-runtime": "python3 scripts/local_runtime/server.py",
+    "dev:local-runtime": "node scripts/run-python.mjs scripts/local_runtime/server.py",
+    "lint": "node scripts/run-python.mjs -m ruff check apps/api tests",
+    "typecheck": "pnpm -r typecheck && node scripts/run-python.mjs -m mypy apps/api/app",
     "build": "pnpm -r build",
-    "typecheck": "pnpm -r typecheck",
-    "test": "node --test tests/unit/*.test.mjs && python3 -m unittest discover -s tests/integration -p 'test_*.py' -v && python3 -m unittest discover -s tests/concurrency -p 'test_*.py' -v && python3 -m unittest discover -s tests/security -p 'test_*.py' -v",
+    "test": "pnpm test:unit && pnpm test:integration && pnpm test:concurrency && pnpm test:security",
     "test:unit": "node --test tests/unit/*.test.mjs",
-    "test:integration": "python3 -m unittest discover -s tests/integration -p 'test_*.py' -v",
-    "test:concurrency": "python3 -m unittest discover -s tests/concurrency -p 'test_*.py' -v",
-    "test:security": "python3 -m unittest discover -s tests/security -p 'test_*.py' -v",
-    "test:e2e": "python3 tests/e2e/two_user_demo.py",
-    "benchmark": "python3 tests/performance/benchmark.py"
+    "test:integration": "node scripts/run-python.mjs -m unittest discover -s tests/integration -p \"test_*.py\" -v",
+    "test:concurrency": "node scripts/run-python.mjs -m unittest discover -s tests/concurrency -p \"test_*.py\" -v",
+    "test:security": "node scripts/run-python.mjs -m unittest discover -s tests/security -p \"test_*.py\" -v",
+    "test:e2e": "node scripts/run-python.mjs tests/e2e/two_user_demo.py",
+    "benchmark": "node scripts/run-python.mjs tests/performance/benchmark.py"
   }
 }

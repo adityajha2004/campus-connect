@@ -7,23 +7,36 @@ on:
     branches: [main]
 
 jobs:
-  unit-and-runtime-tests:
+  quality-and-tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.12.0
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+          cache: 'pnpm'
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Install Python runtime deps
-        run: pip install fastapi uvicorn pydantic
-      - name: Run Node.js Unit & Property-Based Financial Tests
-        run: node --test tests/unit/*.test.mjs
-      - name: Run Integration, Concurrency, Security & Two-User E2E Suites
+          cache: 'pip'
+          cache-dependency-path: apps/api/requirements-dev.lock.txt
+      - name: Install locked Node.js workspace dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install locked Python backend & test dependencies
         run: |
-          python3 -m unittest discover -s tests/integration -p 'test_*.py' -v
-          python3 -m unittest discover -s tests/concurrency -p 'test_*.py' -v
-          python3 -m unittest discover -s tests/security -p 'test_*.py' -v
-          python3 tests/e2e/two_user_demo.py
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install -r apps/api/requirements-dev.lock.txt
+          python -m pip install --no-deps -e ./apps/api
+      - name: Lint and typecheck (Python + TypeScript)
+        run: |
+          pnpm lint
+          pnpm typecheck
+      - name: Build shared packages, Next.js admin, and Expo web
+        run: pnpm build
+      - name: Run unit, integration, concurrency, security, and E2E suites
+        run: |
+          pnpm test
+          pnpm test:e2e

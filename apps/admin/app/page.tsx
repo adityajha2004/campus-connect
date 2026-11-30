@@ -20,7 +20,7 @@ export default function AdminDashboardPage() {
 
   const loadData = async (tok: string) => {
     const hdr = { Authorization: `Bearer ${tok}` };
-    const [m, inv] = await Promise.all([
+    const [m, inv]: [any, any] = await Promise.all([
       fetch(`${API}/admin/metrics`, { headers: hdr }).then((r) => r.json()),
       fetch(`${API}/admin/invitations`, { headers: hdr }).then((r) => r.json()),
     ]);
@@ -35,7 +35,7 @@ export default function AdminDashboardPage() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, password }),
     });
-    const data = await res.json();
+    const data: any = await res.json();
     if (!res.ok) return setError(data.detail || 'Login failed');
     setToken(data.token);
   };
@@ -50,7 +50,7 @@ export default function AdminDashboardPage() {
       headers: authHeaders,
       body: JSON.stringify({ maxUses: Number(maxUses) || 1, expiresInHours: 168 }),
     });
-    const data = await res.json();
+    const data: any = await res.json();
     if (res.ok) {
       setStatusMsg(`Issued invite code: ${data.code}`);
       loadData(token);
@@ -69,7 +69,7 @@ export default function AdminDashboardPage() {
         idempotencyKey: `admin-disp-${disputeId}-${Date.now()}`,
       }),
     });
-    const data = await res.json();
+    const data: any = await res.json();
     if (res.ok) {
       setStatusMsg(`Dispute resolved: ${data.status}`);
       loadData(token);

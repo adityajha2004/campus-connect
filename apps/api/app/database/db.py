@@ -3,7 +3,6 @@ Database layer for CampusConnect V3.0.
 - Authoritative production/staging target: PostgreSQL (via DATABASE_URL + supabase/migrations/0001..0004.sql).
 - Local offline fixture: SQLite WAL (BEGIN IMMEDIATE + thread write lock) used when DATABASE_URL is unset or sqlite://.
 """
-import json
 import os
 import sqlite3
 import threading

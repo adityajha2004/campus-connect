@@ -16,3 +16,9 @@ __pycache__/
 *.pyc
 coverage/
 .DS_Store
+*.tsbuildinfo
+*.egg-info/
+.venv/
+next-env.d.ts
+playwright-report/
+test-results/
