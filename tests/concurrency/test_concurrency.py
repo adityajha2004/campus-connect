@@ -18,9 +18,11 @@ class TestConcurrencySafety(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
         self.tmp.close()
-        server.DB_PATH = self.tmp.name
         server.init_db(self.tmp.name)
         self.client = TestClient(server.app)
+        admin_tok = self.client.post("/api/v1/auth/login", json={"email": "admin@campusconnect.demo", "password": "AdminDemo123!"}).json()["token"]
+        self.admin_hdr = {"Authorization": f"Bearer {admin_tok}"}
+        self.invite = self.client.post("/api/v1/admin/invitations", json={"maxUses": 100, "expiresInHours": 24}, headers=self.admin_hdr).json()["code"]
 
     def tearDown(self):
         for ext in ("", "-wal", "-shm"):
@@ -31,7 +33,7 @@ class TestConcurrencySafety(unittest.TestCase):
     def _mk_user(self, idx):
         r = self.client.post("/api/v1/auth/register", json={
             "email": f"conc{idx}@nit-demo.edu.in", "password": "Password123!",
-            "displayName": f"Student {idx}", "collegeId": COLLEGE_1,
+            "displayName": f"Student {idx}", "collegeId": COLLEGE_1, "inviteCode": self.invite,
         }).json()
         hdr = {"Authorization": f"Bearer {r['token']}"}
         self.client.post("/api/v1/verification/submit", json={"method": "DEMO_SYNTHETIC"}, headers=hdr)
@@ -77,26 +79,22 @@ class TestConcurrencySafety(unittest.TestCase):
         self.client.post(f"/api/v1/tasks/{t['id']}/publish", headers=hdr_a)
         oid = self.client.post(f"/api/v1/tasks/{t['id']}/accept", json={"expectedPriceVersion": 1, "idempotencyKey": "idem-acc"}, headers=hdr_b).json()["orderId"]
 
-        # 10 concurrent payment & deposit calls
         with concurrent.futures.ThreadPoolExecutor(max_workers=10) as ex:
             p_futs = [ex.submit(self.client.post, f"/api/v1/orders/{oid}/simulate-payment", json={"idempotencyKey": f"pay-idem-{i}"}, headers=hdr_a) for i in range(5)]
             d_futs = [ex.submit(self.client.post, f"/api/v1/orders/{oid}/simulate-deposit", json={"idempotencyKey": f"dep-idem-{i}"}, headers=hdr_b) for i in range(5)]
             for f in p_futs + d_futs:
                 self.assertEqual(f.result().status_code, 200)
 
-        # Start, complete, and 5 concurrent confirm/settlement calls
         self.client.post(f"/api/v1/orders/{oid}/start", headers=hdr_b)
         self.client.post(f"/api/v1/orders/{oid}/complete", json={"completionNotes": "Done"}, headers=hdr_b)
         with concurrent.futures.ThreadPoolExecutor(max_workers=5) as ex:
             s_codes = [f.result().status_code for f in [ex.submit(self.client.post, f"/api/v1/orders/{oid}/confirm", headers=hdr_a) for _ in range(5)]]
         self.assertTrue(all(c == 200 for c in s_codes))
 
-        # Balances must reflect exactly ONE debit and ONE payout
         self.assertEqual(self.client.get("/api/v1/simulated-balance", headers=hdr_a).json()["availableBalancePaise"], 490000)
         self.assertEqual(self.client.get("/api/v1/simulated-balance", headers=hdr_b).json()["availableBalancePaise"], 510000)
 
-        admin_tok = self.client.post("/api/v1/auth/login", json={"email": "admin@campusconnect.demo", "password": "AdminDemo123!"}).json()["token"]
-        metrics = self.client.get("/api/v1/admin/metrics", headers={"Authorization": f"Bearer {admin_tok}"}).json()
+        metrics = self.client.get("/api/v1/admin/metrics", headers=self.admin_hdr).json()
         self.assertTrue(metrics["ledgerReconciliation"]["balanced"])
 
 

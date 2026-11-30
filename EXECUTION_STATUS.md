@@ -1,13 +1,12 @@
-# CampusConnect MVP — Implementation & Verification Status
+# CampusConnect V3.0 — Implementation & Remediation Status
 
 | Component | Status | Verification Evidence |
 |---|---|---|
-| Monorepo, Shared Config, Types & Zod Schemas | **Implemented and tested** | `packages/config`, `packages/shared-types`, `packages/validation` |
-| PostgreSQL / Supabase Migrations, Indexes & RLS | **Implemented but not fully tested** | `supabase/migrations/0001..0003.sql`, `seed.sql` (live `psql` unavailable in offline VM; schema & index equivalents verified live in SQLite WAL) |
-| Deterministic Core Algorithms (Financial, Bayesian, Proximity, Matching, State Machines) | **Implemented and tested** | `node --test tests/unit/engines.test.mjs` — 10/10 PASS including 1,200 randomized financial conservation cases |
-| Executable Local REST API + Double-Entry Ledger + Realtime SSE | **Implemented and tested** | `scripts/local_runtime/server.py` — passed integration, 25-thread concurrency, security, 7-scenario two-user E2E, and 10K-user benchmarks |
-| Modular NestJS TypeScript Backend (`apps/api`) | **Implemented but not fully tested** | Full TypeScript source authored across all core modules; requires `pnpm install` + PostgreSQL on an internet-connected host to compile/run |
-| Expo React Native Mobile App (`apps/mobile`) | **Implemented but not fully tested** | 5 tabs (`Explore`, `Post`, `Orders`, `Inbox`, `Profile`), auth, SecureStore/web storage, `app.json`, `eas.json`; requires `pnpm install` + Expo Go / EAS build |
-| Next.js Admin Portal (`apps/admin`) | **Implemented but not fully tested** | Database-derived metrics, ledger reconciliation & admin auth UI; requires `pnpm install` to build |
-| Docker, CI/CD & Environment Templates | **Implemented but not fully tested** | `docker-compose.yml`, `apps/api/Dockerfile`, `.github/workflows/ci.yml`, `.env.example` (Docker daemon unavailable in offline VM) |
-| Android APK / iOS IPA / Hosted Cloud Deployment | **Blocked by external dependency** | Offline sandbox has no outbound internet, Expo EAS account, Supabase project, or GitHub credentials |
+| Single Authoritative FastAPI Monolith (`apps/api/app/*`) | **Implemented and tested** | Retired duplicate NestJS backend; `scripts/local_runtime/server.py` is now a thin shim |
+| P0 Authentication, Mandatory Demo Invitations, Refresh & Logout Revocation | **Implemented and tested** | All 11 P0 regression tests pass in `tests/security/test_security.py` |
+| Task Visibility Scope, Pre-Acceptance Edit/Cancel, Category Field Validation & Expiry Worker | **Implemented and tested** | Verified in `tests/security/test_security.py` and `tests/integration/test_api_workflow.py` |
+| Double-Entry Ledger, Dual-Sided Security Deposits & 6 Settlement Scenarios | **Implemented and tested** | 1,200/1,200 property tests + 25-thread concurrency + 7-scenario E2E pass; ledger balanced |
+| PostgreSQL / Supabase Migrations (`0001..0004.sql`) & Column-Protected RLS | **Implemented but not fully tested** | Added `0004_v3_auth_invitations_and_rls_hardening.sql` & local-only guard on `scripts/db-reset.sh`; live `psql` unavailable in offline sandbox |
+| Expo React Native Mobile App (`apps/mobile`) | **Implemented but not fully tested** | Added `(auth)/register.tsx`, `tasks/[id].tsx`, `orders/[id].tsx`; requires `pnpm install` + Expo Go on internet-connected host |
+| Next.js Admin Portal (`apps/admin`) | **Implemented but not fully tested** | Added invitation issuance, dispute resolution, metrics & ledger reconciliation UI; requires `pnpm install` |
+| GitHub Push / Cloud Deployment / Native APK & IPA Builds | **Blocked by external dependency** | Offline sandbox has no outbound internet, GitHub credentials, Supabase project, or Expo EAS login |

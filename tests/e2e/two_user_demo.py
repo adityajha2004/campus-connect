@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """
-CampusConnect Mandatory 7-Scenario Two-User End-to-End Acceptance Demonstration
-Runs against a real persistent HTTP server (uvicorn + SQLite WAL).
+CampusConnect V3.0 Mandatory 7-Scenario Two-User End-to-End Acceptance Demonstration
+Runs against the consolidated FastAPI monolith over live HTTP.
 """
-
 import concurrent.futures
 import json
 import os
@@ -35,11 +34,11 @@ def api(method, path, body=None, token=None):
         return e.code, json.loads(raw) if raw else {}
 
 
-def register_and_verify(email, name, skills=None):
+def register_and_verify(email, name, invite_code, skills=None):
     st, r = api("POST", "/auth/register", {
         "email": email, "password": "Password123!", "displayName": name,
-        "collegeId": COLLEGE_1, "skills": skills or ["python", "calculus"],
-        "categoryIds": [CAT_TUTORING],
+        "collegeId": COLLEGE_1, "inviteCode": invite_code,
+        "skills": skills or ["python", "calculus"], "categoryIds": [CAT_TUTORING],
     })
     assert st == 200, f"Register failed: {st} {r}"
     tok = r["token"]
@@ -57,7 +56,6 @@ def main():
         env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
     try:
-        # Wait for server ready
         for _ in range(40):
             try:
                 st, _ = api("GET", "/health/ready")
@@ -66,16 +64,16 @@ def main():
             except Exception:
                 time.sleep(0.2)
         else:
-            raise RuntimeError("Local runtime server did not start in time")
+            raise RuntimeError("Consolidated FastAPI server did not start in time")
 
         _, admin_login = api("POST", "/auth/login", {"email": "admin@campusconnect.demo", "password": "AdminDemo123!"})
         admin_tok = admin_login["token"]
+        _, inv = api("POST", "/admin/invitations", {"maxUses": 50, "expiresInHours": 24}, token=admin_tok)
+        invite_code = inv["code"]
 
-        # ======================================================================
-        # SCENARIO 1 — Successful Service (INR 100 + INR 10 Deposit)
-        # ======================================================================
-        uid_a, tok_a = register_and_verify("founder_a@nit-demo.edu.in", "Founder Student A")
-        uid_b, tok_b = register_and_verify("founder_b@nit-demo.edu.in", "Founder Student B", ["calculus", "tutoring"])
+        # Scenario 1 — Successful Service (INR 100 + INR 10 Deposit)
+        uid_a, tok_a = register_and_verify("founder_a@nit-demo.edu.in", "Founder Student A", invite_code)
+        uid_b, tok_b = register_and_verify("founder_b@nit-demo.edu.in", "Founder Student B", invite_code, ["calculus", "tutoring"])
 
         start1 = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
         dead1 = (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat()
@@ -117,9 +115,7 @@ def main():
         assert rep_b["categories"][0]["avg_rating"] == 5.0
         print("[PASS] Scenario 1: Successful service (INR 100 earnings + INR 10 returned deposit = INR 110, 5-star review)")
 
-        # ======================================================================
-        # SCENARIO 2 — Dynamic Price Increase (INR 100 -> INR 150)
-        # ======================================================================
+        # Scenario 2 — Dynamic Price Increase
         start2 = (datetime.now(timezone.utc) + timedelta(hours=5)).isoformat()
         _, t2 = api("POST", "/tasks", {
             "categoryId": CAT_TUTORING, "title": "Dynamic Pricing Test Task",
@@ -130,17 +126,13 @@ def main():
         api("POST", f"/tasks/{t2['id']}/publish", token=tok_a)
         st, t2_up = api("POST", f"/tasks/{t2['id']}/increase-price", {"newPricePaise": 15000, "expectedPriceVersion": 1}, token=tok_a)
         assert st == 200 and t2_up["price_version"] == 2
-
         st_stale, _ = api("POST", f"/tasks/{t2['id']}/accept", {"expectedPriceVersion": 1, "idempotencyKey": "e2e-s2-stale"}, token=tok_b)
-        assert st_stale == 409, f"Expected 409 for stale version, got {st_stale}"
-
+        assert st_stale == 409
         st_ok, acc2 = api("POST", f"/tasks/{t2['id']}/accept", {"expectedPriceVersion": 2, "idempotencyKey": "e2e-s2-ok"}, token=tok_b)
         assert st_ok == 200 and acc2["acceptedPricePaise"] == 15000 and acc2["depositAmountPaise"] == 1500
         print("[PASS] Scenario 2: Dynamic price increase (INR 100 -> INR 150, stale v1 rejected, deposit INR 15 immutable)")
 
-        # ======================================================================
-        # SCENARIO 3 — Confirmed Provider Default (INR 100 -> Req INR 105, Plat INR 5)
-        # ======================================================================
+        # Scenario 3 — Confirmed Provider Default
         start3 = (datetime.now(timezone.utc) + timedelta(hours=8)).isoformat()
         _, t3 = api("POST", "/tasks", {
             "categoryId": CAT_TUTORING, "title": "Provider Default Scenario",
@@ -156,19 +148,13 @@ def main():
         _, disp3 = api("POST", f"/orders/{oid3}/disputes", {"reason": "Provider did not attend scheduled session."}, token=tok_a)
         assert disp3["settlementFrozen"] is True
         _, res3 = api("POST", f"/admin/disputes/{disp3['disputeId']}/resolve", {
-            "outcome": "RESOLVED_PROVIDER_DEFAULT",
-            "resolutionReason": "Verified no-show from session logs.",
-            "idempotencyKey": "e2e-s3-res",
+            "outcome": "RESOLVED_PROVIDER_DEFAULT", "resolutionReason": "Verified no-show from session logs.", "idempotencyKey": "e2e-s3-res",
         }, token=admin_tok)
         s3 = res3["settlement"]
-        assert s3["requester_refund_paise"] == 10000
-        assert s3["requester_compensation_paise"] == 500
-        assert s3["platform_default_allocation_paise"] == 500
+        assert s3["requester_refund_paise"] == 10000 and s3["requester_compensation_paise"] == 500 and s3["platform_default_allocation_paise"] == 500
         print("[PASS] Scenario 3: Confirmed provider default (Requester INR 105, Platform INR 5, Deposit forfeited once)")
 
-        # ======================================================================
-        # SCENARIO 4 — No-Fault Cancellation (Req INR 100, Prov INR 10, Plat INR 0)
-        # ======================================================================
+        # Scenario 4 — No-Fault Cancellation
         start4 = (datetime.now(timezone.utc) + timedelta(hours=11)).isoformat()
         _, t4 = api("POST", "/tasks", {
             "categoryId": CAT_TUTORING, "title": "No-Fault Cancellation Scenario",
@@ -183,15 +169,11 @@ def main():
         api("POST", f"/orders/{oid4}/simulate-deposit", {"idempotencyKey": "e2e-s4-dep"}, token=tok_b)
         _, canc4 = api("POST", f"/orders/{oid4}/cancel", {"noFault": True}, token=tok_a)
         s4 = canc4["settlement"]
-        assert s4["requester_refund_paise"] == 10000
-        assert s4["provider_deposit_returned_paise"] == 1000
-        assert s4["platform_default_allocation_paise"] == 0
+        assert s4["requester_refund_paise"] == 10000 and s4["provider_deposit_returned_paise"] == 1000 and s4["platform_default_allocation_paise"] == 0
         print("[PASS] Scenario 4: No-fault cancellation (Requester INR 100, Provider INR 10 returned, Platform INR 0)")
 
-        # ======================================================================
-        # SCENARIO 5 — Concurrent Acceptance (25 simultaneous providers)
-        # ======================================================================
-        provs = [register_and_verify(f"race_{i}@nit-demo.edu.in", f"Racer {i}")[1] for i in range(25)]
+        # Scenario 5 — Concurrent Acceptance (25 simultaneous providers)
+        provs = [register_and_verify(f"race_{i}@nit-demo.edu.in", f"Racer {i}", invite_code)[1] for i in range(25)]
         start5 = (datetime.now(timezone.utc) + timedelta(hours=14)).isoformat()
         _, t5 = api("POST", "/tasks", {
             "categoryId": CAT_TUTORING, "title": "Concurrent Acceptance Race",
@@ -205,30 +187,24 @@ def main():
         assert statuses.count(200) == 1 and statuses.count(409) == 24
         print("[PASS] Scenario 5: Concurrent acceptance (25 parallel attempts -> 1 booking, 24 conflicts)")
 
-        # ======================================================================
-        # SCENARIO 6 — Category-Based Ranking & Deterministic Ordering
-        # ======================================================================
+        # Scenario 6 — Category-Based Ranking
         _, recs6 = api("GET", f"/matching/tasks/{t1['id']}/providers", token=tok_a)
-        assert len(recs6["items"]) >= 2
         scores = [p["matchScore"] for p in recs6["items"]]
-        assert scores == sorted(scores, reverse=True)
+        assert len(scores) >= 2 and scores == sorted(scores, reverse=True)
         print(f"[PASS] Scenario 6: Category-based ranking ({len(recs6['items'])} eligible providers deterministically sorted)")
 
-        # ======================================================================
-        # SCENARIO 7 — Persistence Across Logout & Re-Login
-        # ======================================================================
+        # Scenario 7 — Persistence Across Logout & Re-Login
+        api("POST", "/auth/logout", token=tok_a)
+        api("POST", "/auth/logout", token=tok_b)
         _, re_a = api("POST", "/auth/login", {"email": "founder_a@nit-demo.edu.in", "password": "Password123!"})
         _, re_b = api("POST", "/auth/login", {"email": "founder_b@nit-demo.edu.in", "password": "Password123!"})
         _, orders_a = api("GET", "/orders", token=re_a["token"])
         _, msgs_a = api("GET", f"/conversations/{cid1}/messages", token=re_a["token"])
         _, tx_b = api("GET", "/transactions", token=re_b["token"])
         _, metrics = api("GET", "/admin/metrics", token=admin_tok)
-        assert len(orders_a["items"]) >= 4
-        assert len(msgs_a["items"]) == 2
-        assert len(tx_b["items"]) >= 4
-        assert metrics["ledgerReconciliation"]["balanced"] is True
-        print(f"[PASS] Scenario 7: Persistence verified across fresh logins (Orders={len(orders_a['items'])}, Messages={len(msgs_a['items'])}, Ledger Balanced=True)")
-        print("\nALL 7 MANDATORY TWO-USER DEMONSTRATION SCENARIOS PASSED!")
+        assert len(orders_a["items"]) >= 4 and len(msgs_a["items"]) == 2 and len(tx_b["items"]) >= 4 and metrics["ledgerReconciliation"]["balanced"] is True
+        print(f"[PASS] Scenario 7: Persistence verified across logout & re-login (Orders={len(orders_a['items'])}, Messages={len(msgs_a['items'])}, Ledger Balanced=True)")
+        print("\nALL 7 MANDATORY TWO-USER DEMONSTRATION SCENARIOS PASSED (V3.0)!")
     finally:
         proc.terminate()
         proc.wait(timeout=5)

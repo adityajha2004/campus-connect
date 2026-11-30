@@ -1,91 +1,91 @@
 {
   "100_users": {
     "marketplace_feed": {
-      "median_ms": 5.94,
-      "p95_ms": 6.97,
-      "p99_ms": 11.58,
-      "rps": 160.9,
+      "median_ms": 5.29,
+      "p95_ms": 6.06,
+      "p99_ms": 11.03,
+      "rps": 177.3,
       "error_rate": 0.0
     },
     "provider_recommendations": {
-      "median_ms": 6.22,
-      "p95_ms": 7.01,
-      "p99_ms": 7.27,
-      "rps": 157.7,
+      "median_ms": 5.46,
+      "p95_ms": 5.99,
+      "p99_ms": 6.38,
+      "rps": 180.1,
       "error_rate": 0.0
     },
     "category_reputation_lookup": {
-      "median_ms": 4.22,
-      "p95_ms": 4.79,
-      "p99_ms": 4.99,
-      "rps": 231.6,
+      "median_ms": 3.64,
+      "p95_ms": 3.92,
+      "p99_ms": 3.96,
+      "rps": 272.5,
       "error_rate": 0.0
     },
     "task_details": {
-      "median_ms": 4.38,
-      "p95_ms": 5.17,
-      "p99_ms": 5.97,
-      "rps": 220.7,
+      "median_ms": 3.73,
+      "p95_ms": 4.14,
+      "p99_ms": 4.19,
+      "rps": 265.7,
       "error_rate": 0.0
     }
   },
   "1000_users": {
     "marketplace_feed": {
-      "median_ms": 8.66,
-      "p95_ms": 9.22,
-      "p99_ms": 9.27,
-      "rps": 115.1,
+      "median_ms": 7.56,
+      "p95_ms": 8.51,
+      "p99_ms": 10.79,
+      "rps": 129.1,
       "error_rate": 0.0
     },
     "provider_recommendations": {
-      "median_ms": 9.1,
-      "p95_ms": 9.78,
-      "p99_ms": 9.91,
-      "rps": 109.5,
+      "median_ms": 9.14,
+      "p95_ms": 10.22,
+      "p99_ms": 10.31,
+      "rps": 109.8,
       "error_rate": 0.0
     },
     "category_reputation_lookup": {
-      "median_ms": 4.45,
-      "p95_ms": 5.0,
-      "p99_ms": 5.18,
-      "rps": 219.7,
+      "median_ms": 4.35,
+      "p95_ms": 5.1,
+      "p99_ms": 5.45,
+      "rps": 223.9,
       "error_rate": 0.0
     },
     "task_details": {
-      "median_ms": 4.51,
-      "p95_ms": 5.03,
-      "p99_ms": 5.26,
-      "rps": 220.3,
+      "median_ms": 4.33,
+      "p95_ms": 5.2,
+      "p99_ms": 5.72,
+      "rps": 225.0,
       "error_rate": 0.0
     }
   },
   "10000_users": {
     "marketplace_feed": {
-      "median_ms": 8.42,
-      "p95_ms": 9.81,
-      "p99_ms": 9.88,
-      "rps": 117.3,
+      "median_ms": 8.86,
+      "p95_ms": 9.76,
+      "p99_ms": 11.64,
+      "rps": 111.1,
       "error_rate": 0.0
     },
     "provider_recommendations": {
-      "median_ms": 21.5,
-      "p95_ms": 23.47,
-      "p99_ms": 23.58,
-      "rps": 46.0,
+      "median_ms": 22.71,
+      "p95_ms": 28.73,
+      "p99_ms": 38.23,
+      "rps": 42.4,
       "error_rate": 0.0
     },
     "category_reputation_lookup": {
-      "median_ms": 4.5,
-      "p95_ms": 5.1,
-      "p99_ms": 5.29,
-      "rps": 217.9,
+      "median_ms": 4.44,
+      "p95_ms": 5.24,
+      "p99_ms": 5.35,
+      "rps": 217.3,
       "error_rate": 0.0
     },
     "task_details": {
-      "median_ms": 4.44,
-      "p95_ms": 4.98,
-      "p99_ms": 5.06,
-      "rps": 221.1,
+      "median_ms": 4.92,
+      "p95_ms": 6.06,
+      "p99_ms": 6.13,
+      "rps": 197.2,
       "error_rate": 0.0
     }
   }
