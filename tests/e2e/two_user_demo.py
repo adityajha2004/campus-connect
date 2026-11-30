@@ -273,9 +273,16 @@ def main() -> None:
         api("POST", f"/tasks/{t4['id']}/publish", token=tok_a)
         _, acc4 = api("POST", f"/tasks/{t4['id']}/accept", {"expectedPriceVersion": 1, "idempotencyKey": "e2e-s4-acc"}, token=tok_b)
         oid4 = acc4["orderId"]
-        api("POST", f"/orders/{oid4}/simulate-payment", {"idempotencyKey": "e2e-s4-pay", "acceptedTerms": True}, token=tok_a)
-        api("POST", f"/orders/{oid4}/simulate-deposit", {"idempotencyKey": "e2e-s4-dep", "acceptedTerms": True}, token=tok_b)
-        _, canc4 = api("POST", f"/orders/{oid4}/cancel", {"noFault": True}, token=tok_a)
+        st_pay4, pay4 = api(
+            "POST", f"/orders/{oid4}/simulate-payment", {"idempotencyKey": "e2e-s4-pay", "acceptedTerms": True}, token=tok_a
+        )
+        assert st_pay4 == 200, f"Scenario D payment commitment failed: {st_pay4} {pay4}"
+        st_dep4, dep4 = api(
+            "POST", f"/orders/{oid4}/simulate-deposit", {"idempotencyKey": "e2e-s4-dep", "acceptedTerms": True}, token=tok_b
+        )
+        assert st_dep4 == 200 and dep4["orderActivated"] is True, f"Scenario D deposit commitment failed: {st_dep4} {dep4}"
+        st_canc4, canc4 = api("POST", f"/orders/{oid4}/cancel", {"noFault": True}, token=tok_a)
+        assert st_canc4 == 200, f"Scenario D no-fault cancellation failed: {st_canc4} {canc4}"
         s4 = canc4["settlement"]
         assert s4["requester_refund_paise"] == 10000 and s4["provider_deposit_returned_paise"] == 1000 and s4["platform_default_allocation_paise"] == 0
         print("[PASS] Scenario D: No-fault cancellation (Full refunds, INR 0 platform allocation)")
