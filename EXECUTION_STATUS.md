@@ -1,47 +1,53 @@
-# CampusConnect V5.0 — Implementation & Remediation Status
+# CampusConnect V5 — Revalidation Status
 
-> **Updated:** 2026-11-30 | **Baseline:** e68cdb44 | **Branch:** main
+**Revalidated:** 2026-11-30
 
-## Test Suite Results (All Green ✅)
+**Remote baseline:** `719f239b45f346ca0d3a0ce12e99a5981b96bfef` on `main`
+**Local remediation:** see `docs/TEST_RESULTS.md`.
 
-| Suite | Tests | Result | Duration |
-|---|---|---|---|
-| `pnpm test:unit` | 10 | ✅ PASS | 85ms |
-| `pnpm test:integration` | 3 | ✅ PASS | 14.96s |
-| `pnpm test:concurrency` | 4 | ✅ PASS | 10.46s |
-| `pnpm test:security` | 2 | ✅ PASS | 4.26s |
-| `pnpm test:financial` | 2 | ✅ PASS | 4.38s |
-| `pnpm test:realtime` | 1 | ✅ PASS | 2.42s |
-| `pnpm lint` | — | ✅ PASS | — |
-| `pnpm typecheck` | — | ✅ PASS | — |
-| `pnpm build` | — | ✅ PASS | — |
+## Verified in this workspace
 
-## Component Status
-
-| Component | Status | Verification Evidence |
+| Check | Result | Evidence |
 |---|---|---|
-| Single Authoritative FastAPI Monolith (`apps/api/app/*`) | ✅ **Complete** | 15 routers, modular services, all tests green |
-| PostgreSQL Runtime (`psycopg3` + `ConnectionPool`) | ✅ **Complete** | Zero SQLite fallbacks; `probe_database()` verifies engine at startup; all tests run against PostgreSQL 15 on port 54322 |
-| Supabase Migrations (`0001..0005.sql`) & RLS | ✅ **Complete** | 5 migration files; column-protected RLS policies; privilege checks in security tests |
-| Refresh-Token Family Rotation & Reuse Detection | ✅ **Complete** | Reuse revokes entire family; tested in `tests/security/test_security.py` |
-| Secure Single-Use Password Reset Tokens | ✅ **Complete** | Never returned in HTTP response; tested in security suite |
-| Short-Lived SSE Ticket (60s, `sse_ticket` typ) | ✅ **Complete** | Long-lived access tokens rejected in SSE query params; tested in `tests/realtime/test_realtime_outbox.py` |
-| Transactional Outbox & PostgreSQL LISTEN/NOTIFY | ✅ **Complete** | Rollback suppression verified; outbox worker marks PUBLISHED; recipient isolation proven |
-| Double-Entry Ledger & 6 Settlement Scenarios | ✅ **Complete** | `CANCEL_RELEASE_PAYMENT` + `CANCEL_RELEASE_DEPOSIT` reconciliation; 1,200 property tests; ledger balanced |
-| Dual-Sided Simulated Security Deposits | ✅ **Complete** | Zero-deposit orders get `NOT_REQUIRED` status; partial commitments tested |
-| Atomic Task Acceptance (25 concurrent threads) | ✅ **Complete** | Exactly 1 winner from 25 simultaneous attempts; `FOR UPDATE SKIP LOCKED` |
-| Actor-Scoped Idempotency | ✅ **Complete** | `idempotencyKey` min 6 / max 128 chars; per-user deduplication |
-| Bayesian Reputation & Completion Reliability | ✅ **Complete** | 10 unit tests covering smoothing, neutral defaults, 5-stage matching |
-| Invitation-Based Access & Demo Guardrails | ✅ **Complete** | `DEMO_MODE=true` + `ALLOW_SYNTHETIC_VERIFICATION=true` enforced non-production |
-| Expo React Native Mobile App (`apps/mobile`) | ✅ **Builds** | Web bundle compiles; EventSource upgraded to short-lived SSE tickets |
-| Next.js Admin Portal (`apps/admin`) | ✅ **Builds** | TypeScript build passes; invitation issuance, disputes, reconciliation UI |
+| Clean Node dependency install | VERIFIED | `pnpm install --frozen-lockfile` completed successfully. |
+| Python dependency import | VERIFIED | FastAPI `0.165.0`, HTTPX, psycopg, pytest, Ruff, and mypy imported on Python 3.14. |
+| Unit algorithms | VERIFIED | `pnpm test:unit`: 10 passed, 0 failed. |
+| Python lint | VERIFIED after local correction | `pnpm lint` passes after the realtime-test lint fix. |
+| Type checking | VERIFIED | `pnpm typecheck` passes: all TypeScript workspaces plus mypy (38 files). |
+| Admin production build | VERIFIED | Next.js build completed successfully during `pnpm build`. |
+| Current remote GitHub Actions | FAILED | Run `46357344634` stopped at Ruff F841 in `tests/realtime/test_realtime_outbox.py`. |
 
-## Architecture
+## Not yet independently verified
 
-- **Backend:** Python 3.12 + FastAPI (modular monolith in `apps/api/app/`)
-- **Database:** PostgreSQL 15 via Supabase local (`localhost:54322`)
-- **Mobile:** React Native + Expo (cross-platform)
-- **Admin:** Next.js 14
-- **Finances:** Integer paise, integer basis points (10,000 = 100%), `HALF_UP_INTEGER_PAISE` rounding
-- **Auth:** JWT access + refresh tokens, family rotation, bcrypt password hashing
-- **Realtime:** Transactional outbox → PostgreSQL LISTEN/NOTIFY → SSE with short-lived tickets
+| Check | Status | Blocker |
+|---|---|---|
+| PostgreSQL integration/concurrency/security/financial/realtime suites | EXTERNALLY_BLOCKED | Docker Desktop daemon is unavailable on this machine; no local PostgreSQL service is installed. |
+| Two-user E2E suite | EXTERNALLY_BLOCKED | Requires the same PostgreSQL service. |
+| Expo web export | IMPLEMENTED_UNVERIFIED | The build entered Metro bundling, but this session did not obtain a completion result. |
+| Docker API/worker startup | EXTERNALLY_BLOCKED | Docker engine pipe `dockerDesktopLinuxEngine` is unavailable. |
+| Remote CI after remediation | EXTERNALLY_BLOCKED | Authenticated GitHub identity has `READ` permission, so local corrections cannot be pushed. |
+| Native device / two-device UI demonstration | NOT_VERIFIED | No mobile devices or Expo client session were available. |
+
+## Local corrections awaiting delivery
+
+1. Removed the Ruff F841 failure in the realtime test without reducing the ticket assertion.
+2. Added a PostgreSQL service and explicit test environment to GitHub Actions. The test harness uses PostgreSQL on port 5432 in CI, while local Docker Compose retains port 54322.
+3. Loaded an optional repository-root `.env` for direct local FastAPI commands without overriding CI or container environment variables.
+4. Added `pnpm infra:db` and aligned the README quick start with Docker Compose.
+
+## Release-gate disposition
+
+| Gate | Status | Reason |
+|---|---|---|
+| A — Architecture | PARTIAL | Code review supports the intended architecture; migrations have not been rerun locally. |
+| B — Authentication | PARTIAL | Automated security suite is blocked on PostgreSQL. |
+| C — Marketplace | PARTIAL | Automated workflow suite is blocked on PostgreSQL. |
+| D — Simulated transaction integrity | PARTIAL | Financial and concurrency suites are blocked on PostgreSQL. |
+| E — Communication | PARTIAL | Realtime suite is blocked on PostgreSQL. |
+| F — Mobile and administration | PARTIAL | Typecheck and admin build pass; Expo completion and device flow are unverified. |
+| G — Security | PARTIAL | Static guardrails reviewed; database-backed security regression suite is blocked. |
+| H — Automated verification | FAILED | The remote baseline CI run failed; a local correction is awaiting a writer-authorized push. |
+| I — Deployment | EXTERNALLY_BLOCKED | Docker daemon unavailable. |
+| J — Final demonstration | NOT_VERIFIED | Requires PostgreSQL plus two independent UI sessions. |
+
+No release gate is represented as passed without current executable evidence.

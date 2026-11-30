@@ -9,6 +9,7 @@
   },
   "scripts": {
     "bootstrap": "pnpm install --frozen-lockfile && node scripts/run-python.mjs -m pip install -r apps/api/requirements-dev.lock.txt && node scripts/run-python.mjs -m pip install --no-deps -e ./apps/api",
+    "infra:db": "docker compose up -d postgres",
     "infra:up": "docker compose up -d",
     "infra:down": "docker compose down",
     "db:migrate": "node scripts/run-python.mjs scripts/db_cli.py migrate",

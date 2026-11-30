@@ -51,21 +51,25 @@ campus-connect/
 ```bash
 cp .env.example .env
 
-# 1. Start PostgreSQL via Supabase local
-npx supabase start        # PostgreSQL on :54322, Studio on :54323
+# 1. Install the locked workspace and Python dependencies
+pnpm bootstrap
 
-# 2. Apply migrations and seed data
+# 2. Start the local PostgreSQL container (port :54322)
+pnpm infra:db
+
+# 3. Apply migrations and seed data
 pnpm db:migrate
 pnpm db:seed
 
-# 3. Start the FastAPI backend
-python scripts/local_runtime/server.py
+# 4. Start the FastAPI backend and worker in separate terminals
+pnpm dev:api
+pnpm dev:worker
 # API: http://0.0.0.0:4000/api/v1  |  Swagger: http://localhost:4000/docs
 
-# 4. Run ALL automated test suites
+# 5. Run ALL automated test suites
 pnpm test                 # unit + integration + concurrency + security + financial + realtime
 
-# 5. Start mobile and admin
+# 6. Start mobile and admin
 pnpm dev:mobile           # Expo on :8081
 pnpm dev:admin            # Next.js admin on :3000
 ```
@@ -96,8 +100,8 @@ pnpm dev:admin            # Next.js admin on :3000
 5. Register with invite code `FOUNDERS-2026`, complete demo verification (₹5,000 simulated balance), and walk through the full marketplace flow.
 
 ### Hosted Private Demonstration
-1. Provision a Supabase project and apply `supabase/migrations/*.sql` + `supabase/seed.sql`.
-2. Deploy `apps/api/Dockerfile` over HTTPS with `DEMO_MODE=true`, `ALLOW_SYNTHETIC_VERIFICATION=true`, and `SIMULATED_PAYMENTS_ONLY=true`.
+1. Provision a private PostgreSQL/Supabase project and apply `supabase/migrations/*.sql` + `supabase/seed.sql`.
+2. Deploy `apps/api/Dockerfile` over HTTPS with `SIMULATED_PAYMENTS_ONLY=true`. For production, `DEMO_MODE` and `ALLOW_SYNTHETIC_VERIFICATION` must both be `false` and all secrets must be unique, non-template values.
 3. Deploy `apps/admin` to Vercel with `NEXT_PUBLIC_API_URL=https://<your-api>/api/v1`.
 4. Build preview binaries via Expo EAS: `cd apps/mobile && eas build --profile preview --platform android`.
 

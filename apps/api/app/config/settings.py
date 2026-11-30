@@ -1,6 +1,13 @@
 """Centralized settings & startup security guardrails for CampusConnect API."""
 import os
+from pathlib import Path
 from typing import List
+
+from dotenv import load_dotenv
+
+# Local development commands run from the repository root.  Load its optional
+# .env file without overriding explicit process/CI/container configuration.
+load_dotenv(Path(__file__).resolve().parents[4] / ".env")
 
 APP_ENV = os.getenv("APP_ENV", "development").strip().lower()
 VALID_ENVS = {"development", "test", "private-staging", "staging", "production"}

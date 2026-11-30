@@ -9,6 +9,28 @@ on:
 jobs:
   quality-and-tests:
     runs-on: ubuntu-latest
+    env:
+      APP_ENV: test
+      DEMO_MODE: "true"
+      ALLOW_SYNTHETIC_VERIFICATION: "true"
+      SIMULATED_PAYMENTS_ONLY: "true"
+      DEMO_ADMIN_PASSWORD: AdminDemo123!
+      DEMO_INVITE_CODE: TEST-INVITE-2026
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4

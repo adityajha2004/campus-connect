@@ -92,7 +92,7 @@ class TestRealtimeOutboxV5(unittest.TestCase):
         # 3. Short-lived SSE ticket succeeds and delivers authorized events
         t_res = self.client.post("/api/v1/realtime/ticket", headers=hdr_a)
         self.assertEqual(t_res.status_code, 200)
-        ticket_a = t_res.json()["ticket"]
+        self.assertTrue(t_res.json()["ticket"])
 
         # Create booking + message between A & B
         start = (datetime.now(timezone.utc) + timedelta(hours=3)).isoformat()
