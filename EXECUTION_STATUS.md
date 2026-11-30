@@ -2,8 +2,9 @@
 
 **Revalidated:** 2026-11-30
 
-**Remote baseline:** `719f239b45f346ca0d3a0ce12e99a5981b96bfef` on `main`
-**Local remediation:** see `docs/TEST_RESULTS.md`.
+**Baseline:** `719f239b45f346ca0d3a0ce12e99a5981b96bfef` on `main`
+
+**Verified remediation:** `033523dc86e9b3d807dc19ada066ab7cee9774ed` on `main`
 
 ## Verified in this workspace
 
@@ -14,40 +15,41 @@
 | Unit algorithms | VERIFIED | `pnpm test:unit`: 10 passed, 0 failed. |
 | Python lint | VERIFIED after local correction | `pnpm lint` passes after the realtime-test lint fix. |
 | Type checking | VERIFIED | `pnpm typecheck` passes: all TypeScript workspaces plus mypy (38 files). |
-| Admin production build | VERIFIED | Next.js build completed successfully during `pnpm build`. |
-| Current remote GitHub Actions | FAILED | Run `46357344634` stopped at Ruff F841 in `tests/realtime/test_realtime_outbox.py`. |
+| Admin and Expo web production builds | VERIFIED | Both builds completed in GitHub Actions. |
+| PostgreSQL integration/concurrency/security/financial/realtime suites | VERIFIED | Full configured suite passed in GitHub Actions against PostgreSQL 15. |
+| Two-user API E2E suite | VERIFIED | The 10-scenario PostgreSQL workflow passed in GitHub Actions. |
+| Current remote GitHub Actions | VERIFIED | [Run 46359828739](https://github.com/adityajha2004/campus-connect/actions/runs/46359828739) passed all configured jobs in 2m02s. |
 
 ## Not yet independently verified
 
 | Check | Status | Blocker |
 |---|---|---|
-| PostgreSQL integration/concurrency/security/financial/realtime suites | EXTERNALLY_BLOCKED | Docker Desktop daemon is unavailable on this machine; no local PostgreSQL service is installed. |
-| Two-user E2E suite | EXTERNALLY_BLOCKED | Requires the same PostgreSQL service. |
-| Expo web export | IMPLEMENTED_UNVERIFIED | The build entered Metro bundling, but this session did not obtain a completion result. |
-| Docker API/worker startup | EXTERNALLY_BLOCKED | Docker engine pipe `dockerDesktopLinuxEngine` is unavailable. |
-| Remote CI after remediation | EXTERNALLY_BLOCKED | Authenticated GitHub identity has `READ` permission, so local corrections cannot be pushed. |
+| Local PostgreSQL integration/concurrency/security/financial/realtime rerun | EXTERNALLY_BLOCKED | Docker Desktop daemon is unavailable on this machine; remote CI supplied the PostgreSQL verification. |
+| Local Docker Compose API/worker startup | EXTERNALLY_BLOCKED | Docker engine pipe `dockerDesktopLinuxEngine` is unavailable. |
 | Native device / two-device UI demonstration | NOT_VERIFIED | No mobile devices or Expo client session were available. |
 
-## Local corrections awaiting delivery
+## Delivered corrections
 
 1. Removed the Ruff F841 failure in the realtime test without reducing the ticket assertion.
 2. Added a PostgreSQL service and explicit test environment to GitHub Actions. The test harness uses PostgreSQL on port 5432 in CI, while local Docker Compose retains port 54322.
-3. Loaded an optional repository-root `.env` for direct local FastAPI commands without overriding CI or container environment variables.
-4. Added `pnpm infra:db` and aligned the README quick start with Docker Compose.
+3. Corrected the order state machine to allow `CONFIRMED → REFUNDED` for legitimate no-fault cancellation settlement.
+4. Added E2E assertions for Scenario D's payment, deposit activation, and cancellation response.
+5. Loaded an optional repository-root `.env` for direct local FastAPI commands without overriding CI or container environment variables.
+6. Added `pnpm infra:db` and aligned the README quick start with Docker Compose.
 
 ## Release-gate disposition
 
 | Gate | Status | Reason |
 |---|---|---|
-| A — Architecture | PARTIAL | Code review supports the intended architecture; migrations have not been rerun locally. |
-| B — Authentication | PARTIAL | Automated security suite is blocked on PostgreSQL. |
-| C — Marketplace | PARTIAL | Automated workflow suite is blocked on PostgreSQL. |
-| D — Simulated transaction integrity | PARTIAL | Financial and concurrency suites are blocked on PostgreSQL. |
-| E — Communication | PARTIAL | Realtime suite is blocked on PostgreSQL. |
-| F — Mobile and administration | PARTIAL | Typecheck and admin build pass; Expo completion and device flow are unverified. |
-| G — Security | PARTIAL | Static guardrails reviewed; database-backed security regression suite is blocked. |
-| H — Automated verification | FAILED | The remote baseline CI run failed; a local correction is awaiting a writer-authorized push. |
+| A — Architecture | PASSED (CI scope) | PostgreSQL migrations and application workflow executed in the configured CI environment. |
+| B — Authentication | PASSED (automated scope) | Security suite passed against PostgreSQL. |
+| C — Marketplace | PASSED (automated scope) | Integration and E2E workflows passed. |
+| D — Simulated transaction integrity | PASSED (automated scope) | Financial, concurrency, and E2E settlement scenarios passed. |
+| E — Communication | PASSED (automated scope) | Realtime suite and API E2E event recovery passed. |
+| F — Mobile and administration | PARTIAL | Admin and Expo web builds pass; native device workflow remains unverified. |
+| G — Security | PASSED (automated scope) | Configured security suite passed. |
+| H — Automated verification | PASSED | All configured GitHub Actions checks passed. |
 | I — Deployment | EXTERNALLY_BLOCKED | Docker daemon unavailable. |
 | J — Final demonstration | NOT_VERIFIED | Requires PostgreSQL plus two independent UI sessions. |
 
-No release gate is represented as passed without current executable evidence.
+Native-device, hosted deployment, Docker Compose, and real two-device UI evidence remain unclaimed.
