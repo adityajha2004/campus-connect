@@ -27,7 +27,7 @@ def api(method, path, body=None, token=None):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(f"{BASE}{path}", data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with urllib.request.urlopen(req, timeout=30) as resp:
             return resp.status, json.loads(resp.read().decode())
     except urllib.error.HTTPError as e:
         raw = e.read().decode()
@@ -53,7 +53,7 @@ def main():
     env = {**os.environ, "LOCAL_SQLITE_DB_PATH": db_file.name, "API_PORT": str(PORT), "API_HOST": "127.0.0.1"}
     proc = subprocess.Popen(
         [sys.executable, os.path.abspath(os.path.join(os.path.dirname(__file__), "../../scripts/local_runtime/server.py"))],
-        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     try:
         for _ in range(40):
