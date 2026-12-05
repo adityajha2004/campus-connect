@@ -50,20 +50,53 @@ export default function AdminDashboardPage() {
   const [error, setError] = useState<string | null>(null);
 
   const apiCall = useCallback(
-    async (path: string, options: RequestInit = {}, overrideToken?: string) => {
-      const tok = overrideToken ?? token;
-      const res = await fetch(`${API}${path}`, {
-        ...options,
-        headers: {
-          'Content-Type': 'application/json',
-          ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
-          ...(options.headers as Record<string, string>),
-        },
-      });
+    async (path: string, options: RequestInit = {}, overrideToken?: string): Promise<any> => {
+      const doFetch = (tok: string) =>
+        fetch(`${API}${path}`, {
+          ...options,
+          headers: {
+            'Content-Type': 'application/json',
+            ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
+            ...(options.headers as Record<string, string>),
+          },
+        });
+      let tok = overrideToken ?? token;
+      let res = await doFetch(tok);
+      // Transparent single refresh on expired access tokens (1h TTL)
+      if (res.status === 401 && tok && !path.startsWith('/auth/')) {
+        const rt = typeof window !== 'undefined' ? window.sessionStorage.getItem('cc_admin_refresh') : null;
+        if (rt) {
+          const r = await fetch(`${API}/auth/refresh`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ refreshToken: rt }),
+          });
+          if (r.ok) {
+            const d = await r.json();
+            window.sessionStorage.setItem('cc_admin_token', d.accessToken);
+            window.sessionStorage.setItem('cc_admin_refresh', d.refreshToken);
+            tok = d.accessToken;
+            setToken(d.accessToken);
+            res = await doFetch(tok);
+          }
+        }
+        if (res.status === 401) {
+          window.sessionStorage.removeItem('cc_admin_token');
+          window.sessionStorage.removeItem('cc_admin_refresh');
+          setToken('');
+          throw new Error('Session expired — please sign in again.');
+        }
+      }
       const text = await res.text();
-      const data: any = text ? JSON.parse(text) : null;
+      let data: any = null;
+      try {
+        data = text ? JSON.parse(text) : null;
+      } catch {
+        data = { detail: text };
+      }
       if (!res.ok) {
-        throw new Error(data?.error?.message || data?.detail?.message || data?.detail || `HTTP ${res.status}`);
+        const msg = data?.error?.message || data?.detail?.message || (typeof data?.detail === 'string' ? data.detail : null);
+        throw new Error(msg || `HTTP ${res.status}`);
       }
       return data;
     },
@@ -135,6 +168,7 @@ export default function AdminDashboardPage() {
       }
       if (typeof window !== 'undefined') {
         window.sessionStorage.setItem('cc_admin_token', data.accessToken || data.token);
+        window.sessionStorage.setItem('cc_admin_refresh', data.refreshToken);
       }
       setToken(data.accessToken || data.token);
     } catch (e: any) {
@@ -144,13 +178,24 @@ export default function AdminDashboardPage() {
 
   const logoutAdmin = async () => {
     try {
-      await apiCall('/auth/logout', { method: 'POST', body: JSON.stringify({}) });
+      const rt = typeof window !== 'undefined' ? window.sessionStorage.getItem('cc_admin_refresh') : null;
+      await apiCall('/auth/logout', { method: 'POST', body: JSON.stringify({ refreshToken: rt || undefined }) });
     } catch {}
     if (typeof window !== 'undefined') {
       window.sessionStorage.removeItem('cc_admin_token');
+      window.sessionStorage.removeItem('cc_admin_refresh');
     }
     setToken('');
     setMetrics(null);
+  };
+
+  const toggleTheme = () => {
+    if (typeof document === 'undefined') return;
+    const root = document.documentElement;
+    const isDark =
+      root.dataset.theme === 'dark' || (!root.dataset.theme && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    root.dataset.theme = isDark ? 'light' : 'dark';
+    window.localStorage.setItem('cc_admin_theme', root.dataset.theme);
   };
 
   const runAction = async (fn: () => Promise<string>) => {
@@ -169,9 +214,10 @@ export default function AdminDashboardPage() {
 
   if (!token) {
     return (
-      <main style={{ maxWidth: 460, margin: '72px auto', padding: 24, background: '#fff', borderRadius: 12, border: '1px solid #E2E8F0' }}>
-        <h1 style={{ color: '#4F46E5', marginTop: 0 }}>CampusConnect Admin Console</h1>
-        <p style={{ color: '#475569', fontSize: 14 }}>
+      <main style={{ maxWidth: 420, margin: '10vh auto', padding: 32, background: 'var(--surface)', borderRadius: 18, border: '1px solid var(--border)', boxShadow: 'var(--shadow)' }}>
+        <div className="brand" style={{ padding: '0 0 16px' }}><span className="brand-mark">🎓</span><span>CampusConnect</span></div>
+        <h1 style={{ marginTop: 0, fontSize: 24 }}>Admin sign in</h1>
+        <p style={{ color: 'var(--text-2)', fontSize: 14 }}>
           Authorized operations portal for invitations, synthetic verification, ledger reconciliation, and dispute resolution.
         </p>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -180,7 +226,7 @@ export default function AdminDashboardPage() {
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder="Admin Email"
-            style={{ padding: 10, borderRadius: 8, border: '1px solid #CBD5E1' }}
+            style={{ padding: 10, borderRadius: 8, border: '1px solid var(--border-strong)' }}
           />
           <input
             aria-label="Admin Password"
@@ -188,67 +234,63 @@ export default function AdminDashboardPage() {
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             placeholder="Admin Password"
-            style={{ padding: 10, borderRadius: 8, border: '1px solid #CBD5E1' }}
+            style={{ padding: 10, borderRadius: 8, border: '1px solid var(--border-strong)' }}
           />
           <button
             onClick={loginAdmin}
-            style={{ background: '#4F46E5', color: '#fff', border: 0, padding: '11px 16px', borderRadius: 8, fontWeight: 700, cursor: 'pointer' }}
+            style={{ background: 'var(--primary)', color: 'var(--surface)', border: 0, padding: '11px 16px', borderRadius: 8, fontWeight: 700, cursor: 'pointer' }}
           >
             Sign In
           </button>
-          {error && <p style={{ color: '#DC2626', margin: 0, fontWeight: 600 }}>{error}</p>}
+          {error && <p style={{ color: 'var(--danger)', margin: 0, fontWeight: 600 }}>{error}</p>}
         </div>
       </main>
     );
   }
 
   return (
-    <main style={{ maxWidth: 1180, margin: '24px auto', padding: 20 }}>
-      <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 18 }}>
-        <div>
-          <h1 style={{ color: '#4F46E5', margin: 0 }}>CampusConnect Admin Console</h1>
-          <p style={{ color: '#475569', margin: '4px 0 0 0', fontSize: 13 }}>
-            Authoritative PostgreSQL ledger, moderation, invitations &amp; dispute oversight (100% simulated balances).
-          </p>
+    <div className="shell">
+      <aside className="sidebar">
+        <div className="brand">
+          <span className="brand-mark">🎓</span>
+          <span>CampusConnect<div className="muted" style={{ fontSize: 11, fontWeight: 600 }}>Admin console</div></span>
         </div>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <button onClick={() => loadAll()} style={btnSecondary}>{loading ? 'Refreshing...' : 'Refresh'}</button>
-          <button onClick={logoutAdmin} style={btnDanger}>Sign Out</button>
-        </div>
-      </header>
-
-      <nav style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 18 }}>
         {(
           [
-            ['overview', 'Overview & Ledger'],
-            ['invitations', 'Invitations'],
-            ['users', 'Users & Verification'],
-            ['catalog', 'Colleges & Categories'],
-            ['marketplace', 'Tasks & Orders'],
-            ['disputes', 'Disputes'],
-            ['moderation', 'Reports, Reviews & Audit'],
-          ] as Array<[AdminTab, string]>
-        ).map(([key, label]) => (
-          <button
-            key={key}
-            onClick={() => setTab(key)}
-            style={{
-              padding: '8px 14px',
-              borderRadius: 8,
-              border: '1px solid #CBD5E1',
-              background: tab === key ? '#4F46E5' : '#fff',
-              color: tab === key ? '#fff' : '#0F172A',
-              fontWeight: 600,
-              cursor: 'pointer',
-            }}
-          >
-            {label}
+            ['overview', 'Overview & ledger', 0],
+            ['invitations', 'Invitations', 0],
+            ['users', 'Users & verification', metrics?.pendingVerifications || 0],
+            ['catalog', 'Colleges & categories', 0],
+            ['marketplace', 'Tasks & orders', 0],
+            ['disputes', 'Disputes', metrics?.unresolvedDisputes || 0],
+            ['moderation', 'Reports & audit', metrics?.openReports || 0],
+          ] as Array<[AdminTab, string, number]>
+        ).map(([key, label, badge]) => (
+          <button key={key} className={`nav-item ${tab === key ? 'active' : ''}`} onClick={() => setTab(key)}>
+            <span>{label}</span>
+            {badge ? <span className="nav-badge">{badge}</span> : null}
           </button>
         ))}
-      </nav>
+        <div className="sidebar-footer">
+          <button style={btnSecondary} onClick={toggleTheme}>Toggle theme</button>
+          <button style={btnDanger} onClick={logoutAdmin}>Sign out</button>
+        </div>
+      </aside>
+      <main className="main">
+      <header className="topbar">
+        <div>
+          <h1 style={{ margin: 0, fontSize: 24 }}>
+            {({ overview: 'Overview', invitations: 'Invitations', users: 'Users & verification', catalog: 'Catalog', marketplace: 'Marketplace', disputes: 'Disputes', moderation: 'Moderation' } as Record<AdminTab, string>)[tab]}
+          </h1>
+          <p className="muted" style={{ margin: '4px 0 0 0', fontSize: 13 }}>
+            All balances are simulated · PostgreSQL double-entry ledger
+          </p>
+        </div>
+        <button onClick={() => loadAll()} style={btnSecondary} disabled={loading}>{loading ? 'Refreshing…' : 'Refresh'}</button>
+      </header>
 
-      {statusMsg && <div style={{ padding: 12, background: '#ECFDF5', color: '#065F46', borderRadius: 8, marginBottom: 14, fontWeight: 600 }}>{statusMsg}</div>}
-      {error && <div style={{ padding: 12, background: '#FEF2F2', color: '#991B1B', borderRadius: 8, marginBottom: 14, fontWeight: 600 }}>{error}</div>}
+      {statusMsg && <div style={{ padding: 12, background: 'var(--success-bg)', color: 'var(--success-fg)', borderRadius: 8, marginBottom: 14, fontWeight: 600 }}>{statusMsg}</div>}
+      {error && <div style={{ padding: 12, background: 'var(--danger-bg)', color: 'var(--danger-fg)', borderRadius: 8, marginBottom: 14, fontWeight: 600 }}>{error}</div>}
 
       {tab === 'overview' && metrics && (
         <>
@@ -268,7 +310,7 @@ export default function AdminDashboardPage() {
               ['Ledger Balanced', reconciliation?.balanced ? 'YES (Debits == Credits)' : 'MISMATCH'],
             ].map(([label, val]) => (
               <div key={String(label)} style={cardStyle}>
-                <div style={{ fontSize: 12, color: '#64748B' }}>{label}</div>
+                <div style={{ fontSize: 12, color: 'var(--text-3)' }}>{label}</div>
                 <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{String(val)}</div>
               </div>
             ))}
@@ -340,7 +382,7 @@ export default function AdminDashboardPage() {
               Generate Invite Code
             </button>
           </div>
-          <table style={tableStyle}>
+          <div className="table-wrap"><table style={tableStyle}>
             <thead>
               <tr>
                 <th style={thStyle}>Code</th>
@@ -375,7 +417,7 @@ export default function AdminDashboardPage() {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
         </section>
       )}
 
@@ -386,7 +428,7 @@ export default function AdminDashboardPage() {
             <input value={userSearch} onChange={(e) => setUserSearch(e.target.value)} placeholder="Filter by name or email..." style={inputStyle} />
             <input value={adminActionReason} onChange={(e) => setAdminActionReason(e.target.value)} placeholder="Mandatory audit reason for decisions..." style={{ ...inputStyle, flex: 1 }} />
           </div>
-          <table style={tableStyle}>
+          <div className="table-wrap"><table style={tableStyle}>
             <thead>
               <tr>
                 <th style={thStyle}>Student</th>
@@ -402,7 +444,7 @@ export default function AdminDashboardPage() {
                 .filter((u) => !userSearch.trim() || `${u.displayName} ${u.email}`.toLowerCase().includes(userSearch.toLowerCase()))
                 .map((u) => (
                   <tr key={u.id}>
-                    <td style={tdStyle}><strong>{u.displayName}</strong><br /><span style={{ fontSize: 12, color: '#64748B' }}>{u.email} ({u.role})</span></td>
+                    <td style={tdStyle}><strong>{u.displayName}</strong><br /><span style={{ fontSize: 12, color: 'var(--text-3)' }}>{u.email} ({u.role})</span></td>
                     <td style={tdStyle}>{u.collegeName}</td>
                     <td style={tdStyle}>{u.verificationStatus}</td>
                     <td style={tdStyle}>{inr(u.simulatedBalancePaise)}</td>
@@ -456,7 +498,7 @@ export default function AdminDashboardPage() {
                   </tr>
                 ))}
             </tbody>
-          </table>
+          </table></div>
         </section>
       )}
 
@@ -489,7 +531,7 @@ export default function AdminDashboardPage() {
               </button>
             </div>
             {colleges.map((c) => (
-              <div key={c.id} style={{ padding: '8px 0', borderTop: '1px solid #E2E8F0', display: 'flex', justifyContent: 'space-between' }}>
+              <div key={c.id} style={{ padding: '8px 0', borderTop: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between' }}>
                 <div><strong>{c.name}</strong> ({c.shortName}) — {c.city}</div>
                 <button
                   style={btnSecondary}
@@ -502,6 +544,23 @@ export default function AdminDashboardPage() {
                 >
                   {c.isActive ? 'Active' : 'Inactive'}
                 </button>
+                  <button
+                    style={{ ...btnSecondary, marginLeft: 6 }}
+                    onClick={() => {
+                      const current = (c.approvedDomains || c.domains || []).join(', ');
+                      const next = typeof window !== 'undefined' ? window.prompt('Approved student email domains (comma-separated)', current) : null;
+                      if (next === null) return;
+                      runAction(async () => {
+                        await apiCall(`/admin/colleges/${c.id}`, {
+                          method: 'PATCH',
+                          body: JSON.stringify({ approvedDomains: next.split(',').map((d) => d.trim()).filter(Boolean) }),
+                        });
+                        return `Email domains updated for ${c.name}`;
+                      });
+                    }}
+                  >
+                    Domains
+                  </button>
               </div>
             ))}
           </section>
@@ -531,7 +590,7 @@ export default function AdminDashboardPage() {
               </button>
             </div>
             {categories.map((c) => (
-              <div key={c.id} style={{ padding: '8px 0', borderTop: '1px solid #E2E8F0', display: 'flex', justifyContent: 'space-between' }}>
+              <div key={c.id} style={{ padding: '8px 0', borderTop: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between' }}>
                 <div><strong>{c.name}</strong> ({c.supportsRemote ? 'Remote OK' : 'Campus Synthetic'})</div>
                 <button
                   style={btnSecondary}
@@ -554,7 +613,7 @@ export default function AdminDashboardPage() {
         <div style={{ display: 'grid', gap: 16 }}>
           <section style={cardStyle}>
             <h2 style={{ marginTop: 0 }}>Service Requests</h2>
-            <table style={tableStyle}>
+            <div className="table-wrap"><table style={tableStyle}>
               <thead>
                 <tr>
                   <th style={thStyle}>Title</th>
@@ -585,9 +644,9 @@ export default function AdminDashboardPage() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table></div>
             {selectedTaskPriceHistory && (
-              <div style={{ marginTop: 10, padding: 10, background: '#F8FAFC', borderRadius: 8 }}>
+              <div style={{ marginTop: 10, padding: 10, background: 'var(--bg)', borderRadius: 8 }}>
                 <strong>Price History ({selectedTaskPriceHistory.taskId}):</strong>{' '}
                 {selectedTaskPriceHistory.items.length === 0
                   ? 'No price increases recorded.'
@@ -598,7 +657,7 @@ export default function AdminDashboardPage() {
 
           <section style={cardStyle}>
             <h2 style={{ marginTop: 0 }}>Orders &amp; Per-Order Reconciliation</h2>
-            <table style={tableStyle}>
+            <div className="table-wrap"><table style={tableStyle}>
               <thead>
                 <tr>
                   <th style={thStyle}>Service</th>
@@ -629,9 +688,9 @@ export default function AdminDashboardPage() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table></div>
             {selectedOrderRecon && (
-              <pre style={{ marginTop: 12, padding: 12, background: '#0F172A', color: '#E2E8F0', borderRadius: 8, fontSize: 12, overflow: 'auto' }}>
+              <pre style={{ marginTop: 12, padding: 12, background: 'var(--text)', color: 'var(--border)', borderRadius: 8, fontSize: 12, overflow: 'auto' }}>
                 {JSON.stringify(selectedOrderRecon, null, 2)}
               </pre>
             )}
@@ -642,7 +701,7 @@ export default function AdminDashboardPage() {
       {tab === 'disputes' && (
         <section style={cardStyle}>
           <h2 style={{ marginTop: 0 }}>Dispute Inspection &amp; Resolution</h2>
-          <table style={{ ...tableStyle, marginBottom: 16 }}>
+          <div className="table-wrap"><table style={{ ...tableStyle, marginBottom: 16 }}>
             <thead>
               <tr>
                 <th style={thStyle}>Service / Order</th>
@@ -665,7 +724,7 @@ export default function AdminDashboardPage() {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
 
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <input value={disputeId} onChange={(e) => setDisputeId(e.target.value)} placeholder="Dispute UUID (select above)" style={{ ...inputStyle, width: 280 }} />
@@ -703,7 +762,7 @@ export default function AdminDashboardPage() {
           <section style={cardStyle}>
             <h2 style={{ marginTop: 0 }}>Abuse &amp; Safety Reports</h2>
             {reports.length === 0 ? <p>No reports filed.</p> : reports.map((r) => (
-              <div key={r.id} style={{ padding: '8px 0', borderTop: '1px solid #E2E8F0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div key={r.id} style={{ padding: '8px 0', borderTop: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <div>
                   <strong>[{r.status}] {r.targetType}</strong> reported by {r.reporterName}: {r.reason}
                 </div>
@@ -746,7 +805,7 @@ export default function AdminDashboardPage() {
           <section style={cardStyle}>
             <h2 style={{ marginTop: 0 }}>Review Moderation</h2>
             {reviews.length === 0 ? <p>No reviews yet.</p> : reviews.map((rv) => (
-              <div key={rv.id} style={{ padding: '8px 0', borderTop: '1px solid #E2E8F0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div key={rv.id} style={{ padding: '8px 0', borderTop: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <div>
                   <strong>{rv.rating}★</strong> {rv.reviewerName} → {rv.reviewedName} ({rv.categoryName}) [{rv.moderationStatus}]: {rv.comment || 'No comment'}
                 </div>
@@ -776,56 +835,58 @@ export default function AdminDashboardPage() {
           <section style={cardStyle}>
             <h2 style={{ marginTop: 0 }}>Recent Audit Logs</h2>
             {auditLogs.map((a) => (
-              <div key={a.id} style={{ fontSize: 12, padding: '4px 0', borderTop: '1px solid #F1F5F9' }}>
+              <div key={a.id} style={{ fontSize: 12, padding: '4px 0', borderTop: '1px solid var(--border)' }}>
                 <strong>{a.action}</strong> ({a.entityType}:{a.entityId}) • {new Date(a.createdAt).toLocaleString()}
               </div>
             ))}
           </section>
         </div>
       )}
-    </main>
+      </main>
+    </div>
   );
 }
 
 const cardStyle: React.CSSProperties = {
-  background: '#fff',
-  border: '1px solid #E2E8F0',
-  borderRadius: 10,
-  padding: 16,
+  background: 'var(--surface)',
+  border: '1px solid var(--border)',
+  borderRadius: 14,
+  padding: 18,
+  boxShadow: 'var(--shadow)',
 };
 
 const inputStyle: React.CSSProperties = {
-  padding: 8,
-  borderRadius: 6,
-  border: '1px solid #CBD5E1',
+  padding: '9px 11px',
+  borderRadius: 9,
+  border: '1px solid var(--border-strong)',
 };
 
 const btnPrimary: React.CSSProperties = {
-  background: '#4F46E5',
-  color: '#fff',
+  background: 'var(--primary)',
+  color: 'var(--on-primary)',
   border: 0,
-  padding: '8px 12px',
-  borderRadius: 6,
+  padding: '9px 14px',
+  borderRadius: 9,
   fontWeight: 600,
   cursor: 'pointer',
 };
 
 const btnSecondary: React.CSSProperties = {
-  background: '#F1F5F9',
-  color: '#0F172A',
-  border: '1px solid #CBD5E1',
-  padding: '8px 12px',
-  borderRadius: 6,
+  background: 'var(--surface-muted)',
+  color: 'var(--text)',
+  border: '1px solid var(--border-strong)',
+  padding: '9px 14px',
+  borderRadius: 9,
   fontWeight: 600,
   cursor: 'pointer',
 };
 
 const btnDanger: React.CSSProperties = {
-  background: '#DC2626',
+  background: 'var(--danger)',
   color: '#fff',
   border: 0,
-  padding: '8px 12px',
-  borderRadius: 6,
+  padding: '9px 14px',
+  borderRadius: 9,
   fontWeight: 600,
   cursor: 'pointer',
 };
@@ -838,13 +899,13 @@ const tableStyle: React.CSSProperties = {
 
 const thStyle: React.CSSProperties = {
   textAlign: 'left',
-  borderBottom: '1px solid #CBD5E1',
+  borderBottom: '1px solid var(--border-strong)',
   padding: '8px 6px',
-  color: '#475569',
+  color: 'var(--text-2)',
 };
 
 const tdStyle: React.CSSProperties = {
-  borderBottom: '1px solid #F1F5F9',
+  borderBottom: '1px solid var(--border)',
   padding: '8px 6px',
   verticalAlign: 'top',
 };

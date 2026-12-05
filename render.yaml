@@ -1,0 +1,68 @@
+# Render Blueprint — https://render.com/docs/blueprint-spec
+# Deploys the CampusConnect API (FastAPI) as a Docker web service.
+# Database + file storage live in Supabase; the admin console deploys to Vercel.
+#
+# Free plan: keep RUN_EMBEDDED_WORKER=true (worker runs inside the API process).
+# Paid plan: set RUN_EMBEDDED_WORKER=false and uncomment the worker service below.
+services:
+  - type: web
+    name: campusconnect-api
+    runtime: docker
+    dockerfilePath: ./apps/api/Dockerfile
+    dockerContext: .
+    plan: free
+    region: singapore
+    healthCheckPath: /api/v1/health/ready
+    autoDeploy: true
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: DEMO_MODE
+        value: "false"
+      - key: ALLOW_SYNTHETIC_VERIFICATION
+        value: "false"
+      - key: SIMULATED_PAYMENTS_ONLY
+        value: "true"
+      - key: RUN_EMBEDDED_WORKER
+        value: "true"
+      - key: TRUSTED_PROXY_HOPS
+        value: "1"
+      - key: STORAGE_BACKEND
+        value: supabase
+      - key: STORAGE_BUCKET
+        value: campusconnect-public
+      - key: EMAIL_PROVIDER
+        value: resend
+      - key: JWT_SECRET
+        generateValue: true
+      # --- Secrets: set in the Render dashboard (sync: false = prompted on first deploy) ---
+      - key: DATABASE_URL
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: PUBLIC_API_BASE_URL
+        sync: false
+      - key: DEMO_ADMIN_EMAIL
+        sync: false
+      - key: DEMO_ADMIN_PASSWORD
+        sync: false
+      - key: EXPO_PUSH_ACCESS_TOKEN
+        sync: false
+
+  # - type: worker
+  #   name: campusconnect-worker
+  #   runtime: docker
+  #   dockerfilePath: ./apps/api/Dockerfile
+  #   dockerContext: .
+  #   plan: starter
+  #   dockerCommand: python -m app.workers.runner
+  #   envVars:
+  #     - fromGroup: campusconnect-shared   # or duplicate the API env vars

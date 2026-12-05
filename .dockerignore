@@ -1,0 +1,16 @@
+**/node_modules
+**/.next
+**/dist
+**/.expo
+.venv
+.git
+.data
+**/__pycache__
+**/*.pyc
+.env
+.env.*
+!.env.example
+docs
+tests
+apps/mobile
+apps/admin

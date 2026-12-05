@@ -1,87 +1,97 @@
 import React, { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput } from 'react-native';
+import { Pressable } from 'react-native';
 import { router } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
 import { apiFetch } from '../../src/services/api';
-import { THEME_TOKENS } from '@campus-connect/config';
+import { AppText, Banner, Button, Screen, TextField } from '../../src/components/ui';
+import { useTheme } from '../../src/theme/ThemeProvider';
 
 export default function ForgotPasswordScreen() {
+  const t = useTheme();
+  const [step, setStep] = useState<'request' | 'reset' | 'done'>('request');
   const [email, setEmail] = useState('');
   const [resetToken, setResetToken] = useState('');
   const [newPassword, setNewPassword] = useState('');
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const requestReset = async () => {
+  const run = async (fn: () => Promise<void>) => {
     try {
       setBusy(true);
       setError(null);
-      const res: any = await apiFetch('/auth/password-reset/request', {
-        method: 'POST',
-        body: JSON.stringify({ email: email.trim() }),
-        skipAuthRefresh: true,
-      });
-      setStatusMsg(res.message);
-    } catch (e: any) {
-      setError(e.message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const confirmReset = async () => {
-    try {
-      setBusy(true);
-      setError(null);
-      await apiFetch('/auth/password-reset/confirm', {
-        method: 'POST',
-        body: JSON.stringify({ resetToken: resetToken.trim(), newPassword }),
-        skipAuthRefresh: true,
-      });
-      setStatusMsg('Password updated! You can now sign in with your new password.');
-    } catch (e: any) {
-      setError(e.message);
+      await fn();
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : 'Request failed');
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <ScrollView contentContainerStyle={styles.container}>
-      <Text style={styles.heading}>Password Recovery</Text>
-      <Text style={styles.sub}>Request a single-use recovery token, then confirm your new password.</Text>
-
-      <TextInput style={styles.input} placeholder="Account Email" autoCapitalize="none" value={email} onChangeText={setEmail} />
-      <Pressable style={styles.btn} onPress={requestReset} disabled={busy}>
-        <Text style={styles.btnText}>Request Reset Instructions</Text>
+    <Screen edges={['top', 'bottom']} contentStyle={{ paddingTop: 24 }}>
+      <Pressable onPress={() => router.back()} hitSlop={10} style={{ marginBottom: 20 }}>
+        <Ionicons name="arrow-back" size={24} color={t.colors.textPrimary} />
       </Pressable>
+      <AppText variant="title">{step === 'done' ? 'Password updated' : 'Reset your password'}</AppText>
+      <AppText variant="body" tone="secondary" style={{ marginTop: 6, marginBottom: 22 }}>
+        {step === 'request'
+          ? "Enter your account email and we'll send you a single-use reset code."
+          : step === 'reset'
+            ? 'Paste the code from your email and choose a new password.'
+            : 'You can now sign in with your new password. All other sessions were signed out.'}
+      </AppText>
+      {error ? <Banner tone="danger" icon="alert-circle" message={error} /> : null}
 
-      <Text style={styles.section}>Confirm Recovery Token</Text>
-      <TextInput style={styles.input} placeholder="Single-use reset token" value={resetToken} onChangeText={setResetToken} />
-      <TextInput style={styles.input} placeholder="New Password (min 8 chars)" secureTextEntry value={newPassword} onChangeText={setNewPassword} />
-      <Pressable style={[styles.btn, { backgroundColor: THEME_TOKENS.colors.success }]} onPress={confirmReset} disabled={busy}>
-        <Text style={styles.btnText}>Update Password</Text>
-      </Pressable>
+      {step === 'request' && (
+        <>
+          <TextField label="Email" icon="mail-outline" value={email} onChangeText={setEmail} autoCapitalize="none" keyboardType="email-address" />
+          <Button
+            title="Send reset code"
+            size="lg"
+            full
+            loading={busy}
+            disabled={!email.includes('@')}
+            onPress={() =>
+              run(async () => {
+                await apiFetch('/auth/password-reset/request', {
+                  method: 'POST',
+                  body: JSON.stringify({ email: email.trim() }),
+                  skipAuthRefresh: true,
+                });
+                setStep('reset');
+              })
+            }
+          />
+        </>
+      )}
 
-      {statusMsg && <Text style={styles.ok}>{statusMsg}</Text>}
-      {error && <Text style={styles.err}>{error}</Text>}
+      {step === 'reset' && (
+        <>
+          <Banner tone="brand" icon="mail" message={`If an account exists for ${email.trim()}, a code is on its way. It expires in 15 minutes.`} />
+          <TextField label="Reset code" icon="key-outline" value={resetToken} onChangeText={setResetToken} autoCapitalize="none" autoCorrect={false} />
+          <TextField label="New password" icon="lock-closed-outline" value={newPassword} onChangeText={setNewPassword} secureTextEntry hint="Minimum 8 characters" />
+          <Button
+            title="Update password"
+            size="lg"
+            full
+            loading={busy}
+            disabled={resetToken.trim().length < 16 || newPassword.length < 8}
+            onPress={() =>
+              run(async () => {
+                await apiFetch('/auth/password-reset/confirm', {
+                  method: 'POST',
+                  body: JSON.stringify({ resetToken: resetToken.trim(), newPassword }),
+                  skipAuthRefresh: true,
+                });
+                setStep('done');
+              })
+            }
+          />
+          <Button title="Use a different email" variant="ghost" onPress={() => setStep('request')} style={{ marginTop: 8 }} />
+        </>
+      )}
 
-      <Pressable onPress={() => router.replace('/(auth)/login')} style={{ marginTop: 18 }}>
-        <Text style={styles.link}>Back to Sign In</Text>
-      </Pressable>
-    </ScrollView>
+      {step === 'done' && <Button title="Back to sign in" size="lg" full onPress={() => router.replace('/(auth)/login')} />}
+    </Screen>
   );
 }
-
-const styles = StyleSheet.create({
-  container: { flexGrow: 1, justifyContent: 'center', padding: 24, backgroundColor: THEME_TOKENS.colors.background },
-  heading: { fontSize: 22, fontWeight: '800', color: THEME_TOKENS.colors.textPrimary, textAlign: 'center', marginBottom: 6 },
-  sub: { fontSize: 13, color: THEME_TOKENS.colors.textSecondary, textAlign: 'center', marginBottom: 18 },
-  section: { fontSize: 14, fontWeight: '700', color: THEME_TOKENS.colors.textPrimary, marginTop: 22, marginBottom: 8 },
-  input: { backgroundColor: '#fff', borderWidth: 1, borderColor: THEME_TOKENS.colors.border, borderRadius: 10, padding: 12, marginBottom: 12 },
-  btn: { backgroundColor: THEME_TOKENS.colors.primary, padding: 14, borderRadius: 10, alignItems: 'center' },
-  btnText: { color: '#fff', fontWeight: '700' },
-  ok: { color: THEME_TOKENS.colors.success, textAlign: 'center', marginTop: 12, fontWeight: '600' },
-  err: { color: THEME_TOKENS.colors.danger, textAlign: 'center', marginTop: 12, fontWeight: '600' },
-  link: { color: THEME_TOKENS.colors.primary, textAlign: 'center', fontWeight: '600' },
-});

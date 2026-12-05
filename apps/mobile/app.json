@@ -2,27 +2,58 @@
   "expo": {
     "name": "CampusConnect",
     "slug": "campus-connect",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "scheme": "campusconnect",
     "orientation": "portrait",
-    "userInterfaceStyle": "light",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "splash": {
+      "image": "./assets/splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#F6F7FB",
+      "dark": { "image": "./assets/splash.png", "resizeMode": "contain", "backgroundColor": "#0B1020" }
+    },
+    "assetBundlePatterns": ["**/*"],
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.campusconnect.demo"
+      "bundleIdentifier": "com.campusconnect.app",
+      "buildNumber": "1",
+      "infoPlist": {
+        "NSPhotoLibraryUsageDescription": "CampusConnect uses your photo library so you can add a profile photo and pictures to your service requests.",
+        "ITSAppUsesNonExemptEncryption": false
+      }
     },
     "android": {
-      "package": "com.campusconnect.demo",
+      "package": "com.campusconnect.app",
+      "versionCode": 1,
       "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#4F46E5"
-      }
+      },
+      "permissions": ["POST_NOTIFICATIONS"]
     },
     "web": {
       "bundler": "metro",
-      "output": "single"
+      "output": "single",
+      "favicon": "./assets/favicon.png",
+      "name": "CampusConnect",
+      "themeColor": "#4F46E5"
     },
     "plugins": [
       "expo-router",
-      "expo-secure-store"
-    ]
+      "expo-secure-store",
+      [
+        "expo-notifications",
+        { "icon": "./assets/notification-icon.png", "color": "#4F46E5" }
+      ],
+      [
+        "expo-image-picker",
+        { "photosPermission": "CampusConnect uses your photo library so you can add a profile photo and pictures to your service requests." }
+      ]
+    ],
+    "experiments": { "typedRoutes": false },
+    "extra": {
+      "eas": { "projectId": "" }
+    }
   }
 }

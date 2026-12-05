@@ -1,57 +1,68 @@
 import React from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { View } from 'react-native';
 import { router } from 'expo-router';
-import { BRANDING, THEME_TOKENS } from '@campus-connect/config';
+import { Ionicons } from '@expo/vector-icons';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { BRANDING } from '@campus-connect/config';
+import { AppText, Button, Row } from '../../src/components/ui';
+import { useTheme } from '../../src/theme/ThemeProvider';
+
+const FEATURES: Array<{ icon: React.ComponentProps<typeof Ionicons>['name']; title: string; body: string }> = [
+  { icon: 'shield-checkmark', title: 'Verified students only', body: 'Every member is verified with their college.' },
+  { icon: 'pricetags', title: 'You set the price', body: 'Post a request, raise the offer if you need it sooner.' },
+  { icon: 'lock-closed', title: 'Protected bookings', body: 'Both sides commit before work starts — disputes are reviewed.' },
+];
 
 export default function WelcomeScreen() {
+  const t = useTheme();
   return (
-    <View style={styles.container}>
-      <Text style={styles.brand}>{BRANDING.appName}</Text>
-      <Text style={styles.tagline}>{BRANDING.tagline}</Text>
-
-      <View style={styles.noticeBox}>
-        <Text style={styles.noticeTitle}>Private Invitation-Only Prototype</Text>
-        <Text style={styles.noticeBody}>
-          • Fictional colleges &amp; synthetic student verification only.{'\n'}
-          • All INR balances, deposits &amp; settlements are 100% simulated (non-redeemable).{'\n'}
-          • Remote legitimate student services only.
-        </Text>
+    <SafeAreaView style={{ flex: 1, backgroundColor: t.colors.background }}>
+      <View style={{ flex: 1, padding: 24, justifyContent: 'space-between' }}>
+        <View style={{ marginTop: 32 }}>
+          <View
+            style={{
+              width: 64,
+              height: 64,
+              borderRadius: 20,
+              backgroundColor: t.colors.primary,
+              alignItems: 'center',
+              justifyContent: 'center',
+              marginBottom: 22,
+              ...t.shadow,
+            }}
+          >
+            <Ionicons name="school" size={34} color={t.colors.onPrimary} />
+          </View>
+          <AppText variant="display">{BRANDING.appName}</AppText>
+          <AppText variant="body" tone="secondary" style={{ marginTop: 8, fontSize: 17, lineHeight: 24 }}>
+            {BRANDING.tagline}
+          </AppText>
+          <View style={{ marginTop: 36, gap: 18 }}>
+            {FEATURES.map((f) => (
+              <Row key={f.title} gap={14} style={{ alignItems: 'flex-start' }}>
+                <View style={{ width: 40, height: 40, borderRadius: 12, backgroundColor: t.colors.primaryLight, alignItems: 'center', justifyContent: 'center' }}>
+                  <Ionicons name={f.icon} size={20} color={t.colors.primary} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <AppText variant="bodyStrong">{f.title}</AppText>
+                  <AppText variant="caption" tone="muted" style={{ marginTop: 2 }}>
+                    {f.body}
+                  </AppText>
+                </View>
+              </Row>
+            ))}
+          </View>
+        </View>
+        <View style={{ gap: 10 }}>
+          <Button testID="welcome-register-btn" title="Create account" size="lg" onPress={() => router.push('/(auth)/register')} full />
+          <Button testID="welcome-login-btn" title="I already have an account" variant="secondary" size="lg" onPress={() => router.push('/(auth)/login')} full />
+          {process.env.EXPO_PUBLIC_DEMO_MODE === 'true' ? (
+            <AppText variant="micro" tone="muted" style={{ textAlign: 'center', marginTop: 6 }}>
+              {BRANDING.demoBannerText}
+            </AppText>
+          ) : null}
+        </View>
       </View>
-
-      <Pressable testID="welcome-login-btn" style={styles.primaryBtn} onPress={() => router.push('/(auth)/login')}>
-        <Text style={styles.primaryBtnText}>Sign In to Existing Account</Text>
-      </Pressable>
-
-      <Pressable testID="welcome-register-btn" style={styles.secondaryBtn} onPress={() => router.push('/(auth)/register')}>
-        <Text style={styles.secondaryBtnText}>Register with Invite Code</Text>
-      </Pressable>
-    </View>
+    </SafeAreaView>
   );
 }
-
-const styles = StyleSheet.create({
-  container: { flex: 1, justifyContent: 'center', padding: 24, backgroundColor: THEME_TOKENS.colors.background },
-  brand: { fontSize: 32, fontWeight: '800', color: THEME_TOKENS.colors.primary, textAlign: 'center' },
-  tagline: { fontSize: 14, color: THEME_TOKENS.colors.textSecondary, textAlign: 'center', marginTop: 6, marginBottom: 24 },
-  noticeBox: {
-    backgroundColor: THEME_TOKENS.colors.primaryLight,
-    borderRadius: 12,
-    padding: 16,
-    marginBottom: 24,
-    borderWidth: 1,
-    borderColor: '#C7D2FE',
-  },
-  noticeTitle: { fontSize: 14, fontWeight: '700', color: THEME_TOKENS.colors.primaryDark, marginBottom: 6 },
-  noticeBody: { fontSize: 12, color: THEME_TOKENS.colors.textPrimary, lineHeight: 19 },
-  primaryBtn: { backgroundColor: THEME_TOKENS.colors.primary, padding: 14, borderRadius: 10, alignItems: 'center', marginBottom: 12 },
-  primaryBtnText: { color: '#fff', fontWeight: '700', fontSize: 15 },
-  secondaryBtn: {
-    backgroundColor: '#fff',
-    borderWidth: 1,
-    borderColor: THEME_TOKENS.colors.primary,
-    padding: 14,
-    borderRadius: 10,
-    alignItems: 'center',
-  },
-  secondaryBtnText: { color: THEME_TOKENS.colors.primary, fontWeight: '700', fontSize: 15 },
-});

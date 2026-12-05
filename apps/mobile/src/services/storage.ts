@@ -4,8 +4,10 @@ import * as SecureStore from 'expo-secure-store';
 const ACCESS_KEY = 'campusconnect_access_token';
 const REFRESH_KEY = 'campusconnect_refresh_token';
 const SEQ_KEY = 'campusconnect_last_event_seq';
+const THEME_KEY = 'campusconnect_theme_preference';
+const PUSH_TOKEN_KEY = 'campusconnect_push_token';
 
-async function setItem(key: string, val: string): Promise<void> {
+export async function setItem(key: string, val: string): Promise<void> {
   if (Platform.OS === 'web' && typeof window !== 'undefined') {
     window.localStorage.setItem(key, val);
     return;
@@ -13,14 +15,14 @@ async function setItem(key: string, val: string): Promise<void> {
   await SecureStore.setItemAsync(key, val);
 }
 
-async function getItem(key: string): Promise<string | null> {
+export async function getItem(key: string): Promise<string | null> {
   if (Platform.OS === 'web' && typeof window !== 'undefined') {
     return window.localStorage.getItem(key);
   }
   return SecureStore.getItemAsync(key);
 }
 
-async function removeItem(key: string): Promise<void> {
+export async function removeItem(key: string): Promise<void> {
   if (Platform.OS === 'web' && typeof window !== 'undefined') {
     window.localStorage.removeItem(key);
     return;
@@ -60,4 +62,24 @@ export async function getLastEventSeq(): Promise<number> {
 
 export async function setLastEventSeq(seq: number): Promise<void> {
   await setItem(SEQ_KEY, String(seq));
+}
+
+export type ThemePreference = 'system' | 'light' | 'dark';
+
+export async function getThemePreference(): Promise<ThemePreference> {
+  const v = await getItem(THEME_KEY);
+  return v === 'light' || v === 'dark' ? v : 'system';
+}
+
+export async function setThemePreference(pref: ThemePreference): Promise<void> {
+  await setItem(THEME_KEY, pref);
+}
+
+export async function getStoredPushToken(): Promise<string | null> {
+  return getItem(PUSH_TOKEN_KEY);
+}
+
+export async function setStoredPushToken(token: string | null): Promise<void> {
+  if (token) await setItem(PUSH_TOKEN_KEY, token);
+  else await removeItem(PUSH_TOKEN_KEY);
 }

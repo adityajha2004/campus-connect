@@ -1,254 +1,380 @@
-import React, { useMemo, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import React, { useEffect, useMemo, useState } from 'react';
+import { FlatList, KeyboardAvoidingView, Platform, ScrollView, View } from 'react-native';
 import { router } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { apiFetch } from '../../src/services/api';
-import { THEME_TOKENS, formatPaiseToInr } from '@campus-connect/config';
+import { FINANCIAL_POLICY_DEFAULTS, PROHIBITED_SERVICE_KEYWORDS } from '@campus-connect/config';
+import type { ServiceCategory, ServiceMode, ServiceTask, VisibilityScope } from '@campus-connect/shared-types';
+import { apiFetch, uploadImage } from '../../src/services/api';
+import { useAuth } from '../../src/providers/AppProviders';
+import { AppText, Banner, Button, Card, CardSkeleton, Chip, EmptyState, Row, Screen, Segmented, TextField } from '../../src/components/ui';
+import { TagInput } from '../../src/components/TagInput';
+import { PhotoStrip, pickImage, type PickedPhoto } from '../../src/components/PhotoPicker';
+import { TaskCard } from '../../src/components/cards';
+import { useTheme } from '../../src/theme/ThemeProvider';
+import { formatDateTime, inr, rupeesToPaise } from '../../src/lib/format';
+
+const DURATIONS = [30, 60, 90, 120, 180, 240];
+const PRICE_PRESETS = [100, 250, 500, 1000];
+const HOURS = [8, 10, 12, 14, 16, 18, 20, 22];
+const DEADLINE_DAYS = [1, 3, 7];
+
+function dayOptions() {
+  const out: Array<{ offset: number; label: string }> = [];
+  for (let i = 0; i < 7; i++) {
+    const d = new Date();
+    d.setDate(d.getDate() + i);
+    out.push({ offset: i, label: i === 0 ? 'Today' : i === 1 ? 'Tomorrow' : d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric' }) });
+  }
+  return out;
+}
+
+function buildStart(dayOffset: number, hour: number): Date {
+  const d = new Date();
+  d.setDate(d.getDate() + dayOffset);
+  d.setHours(hour, 0, 0, 0);
+  return d;
+}
 
 export default function PostScreen() {
+  const [tab, setTab] = useState<'new' | 'mine'>('new');
+  return (
+    <View style={{ flex: 1 }}>
+      <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>
+        <Segmented
+          options={[
+            { value: 'new', label: 'New request' },
+            { value: 'mine', label: 'My requests' },
+          ]}
+          value={tab}
+          onChange={setTab}
+        />
+      </View>
+      {tab === 'new' ? <NewRequestForm onCreated={() => setTab('mine')} /> : <MyRequests />}
+    </View>
+  );
+}
+
+function NewRequestForm({ onCreated }: { onCreated: () => void }) {
   const qc = useQueryClient();
+  const { user } = useAuth();
+  const days = useMemo(dayOptions, []);
+  const [categoryId, setCategoryId] = useState<string>('');
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
-  const [priceInr, setPriceInr] = useState('100');
-  const [durationMins, setDurationMins] = useState('60');
-  const [categoryId, setCategoryId] = useState('22222222-2222-4222-8222-222222222201');
-  const [serviceMode, setServiceMode] = useState<'REMOTE' | 'ON_CAMPUS_SYNTHETIC' | 'HYBRID'>('REMOTE');
-  const [visibilityScope, setVisibilityScope] = useState<'SAME_COLLEGE' | 'CITY_WIDE' | 'ALL_SUPPORTED_COLLEGES'>('SAME_COLLEGE');
-  const [skillsText, setSkillsText] = useState('python, calculus');
-  const [categoryFields, setCategoryFields] = useState<Record<string, string>>({ subject: 'Calculus' });
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [priceRupees, setPriceRupees] = useState('250');
+  const [duration, setDuration] = useState(60);
+  const [dayOffset, setDayOffset] = useState(1);
+  const [hour, setHour] = useState(18);
+  const [deadlineDays, setDeadlineDays] = useState(3);
+  const [serviceMode, setServiceMode] = useState<ServiceMode>('REMOTE');
+  const [visibility, setVisibility] = useState<VisibilityScope>('SAME_COLLEGE');
+  const [skills, setSkills] = useState<string[]>([]);
+  const [fields, setFields] = useState<Record<string, string>>({});
+  const [photos, setPhotos] = useState<PickedPhoto[]>([]);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [formError, setFormError] = useState<string | null>(null);
 
-  const { data: categories, isLoading: loadingCats } = useQuery({
+  const { data: categories, isLoading } = useQuery({
     queryKey: ['categories'],
-    queryFn: () => apiFetch<{ items: any[] }>('/categories'),
+    queryFn: () => apiFetch<{ items: ServiceCategory[] }>('/categories'),
+    staleTime: 10 * 60 * 1000,
   });
+  const category = (categories?.items || []).find((c) => c.id === categoryId);
 
-  const { data: myTasks, refetch: refetchMyTasks } = useQuery({
-    queryKey: ['my-tasks'],
-    queryFn: () => apiFetch<{ items: any[] }>('/tasks?mine=true'),
-  });
+  useEffect(() => {
+    if (!categoryId && categories?.items?.length) setCategoryId(categories.items[0].id);
+  }, [categories, categoryId]);
+  useEffect(() => {
+    if (category && !category.supportsRemote && serviceMode === 'REMOTE') setServiceMode('ON_CAMPUS_SYNTHETIC');
+  }, [category, serviceMode]);
 
-  const selectedCategory = useMemo(
-    () => (categories?.items || []).find((c) => c.id === categoryId),
-    [categories, categoryId],
-  );
+  const start = buildStart(dayOffset, hour);
+  const startInPast = start.getTime() < Date.now() + 15 * 60 * 1000;
+  const pricePaise = rupeesToPaise(priceRupees);
+  const deposit = Number.isFinite(pricePaise) ? Math.floor((pricePaise * FINANCIAL_POLICY_DEFAULTS.providerDepositBps + 5000) / 10000) : 0;
 
-  const submitTaskMutation = useMutation({
-    mutationFn: async (publishNow: boolean) => {
-      const pricePaise = Math.round(Number(priceInr) * 100);
-      const mins = Math.max(15, Math.min(480, Math.round(Number(durationMins) || 60)));
-      const start = new Date(Date.now() + 2 * 3600 * 1000).toISOString();
-      const deadline = new Date(Date.now() + 48 * 3600 * 1000).toISOString();
-      const created: any = await apiFetch('/tasks', {
+  const validate = () => {
+    const e: Record<string, string> = {};
+    if (title.trim().length < 5) e.title = 'At least 5 characters';
+    if (description.trim().length < 10) e.description = 'At least 10 characters';
+    if (!Number.isFinite(pricePaise) || pricePaise < FINANCIAL_POLICY_DEFAULTS.minTaskPricePaise || pricePaise > FINANCIAL_POLICY_DEFAULTS.maxTaskPricePaise) {
+      e.price = `Between ${inr(FINANCIAL_POLICY_DEFAULTS.minTaskPricePaise)} and ${inr(FINANCIAL_POLICY_DEFAULTS.maxTaskPricePaise)}`;
+    }
+    const lowered = `${title} ${description}`.toLowerCase();
+    const banned = PROHIBITED_SERVICE_KEYWORDS.find((k) => lowered.includes(k));
+    if (banned) e.description = `Requests involving “${banned}” aren't allowed.`;
+    for (const f of category?.fields || []) {
+      if (f.required && !String(fields[f.key] || '').trim()) e[`field:${f.key}`] = 'Required';
+    }
+    if (startInPast) e.schedule = 'Pick a time at least 15 minutes from now';
+    setErrors(e);
+    return Object.keys(e).length === 0;
+  };
+
+  const submit = useMutation({
+    mutationFn: async (publish: boolean) => {
+      const deadline = new Date(start.getTime() + duration * 60000 + deadlineDays * 86400000);
+      const created = await apiFetch<ServiceTask>('/tasks', {
         method: 'POST',
         body: JSON.stringify({
           categoryId,
           title: title.trim(),
           description: description.trim(),
-          requiredSkills: skillsText.split(',').map((s) => s.trim()).filter(Boolean),
+          requiredSkills: skills,
           initialPricePaise: pricePaise,
-          preferredStartAt: start,
-          estimatedDurationMinutes: mins,
-          completionDeadlineAt: deadline,
+          preferredStartAt: start.toISOString(),
+          estimatedDurationMinutes: duration,
+          completionDeadlineAt: deadline.toISOString(),
+          expiresAt: new Date(Math.min(start.getTime(), Date.now() + 7 * 86400000)).toISOString(),
           serviceMode,
-          visibilityScope,
-          categoryFields,
+          visibilityScope: visibility,
+          categoryFields: fields,
         }),
       });
-      if (publishNow) {
-        return apiFetch(`/tasks/${created.id}/publish`, { method: 'POST' });
+      for (const p of photos) {
+        await uploadImage(`/tasks/${created.id}/photos`, p.uri, p.mimeType);
       }
+      if (publish) return apiFetch<ServiceTask>(`/tasks/${created.id}/publish`, { method: 'POST' });
       return created;
     },
-    onSuccess: (res: any, publishNow) => {
-      setErrorMsg(null);
-      setStatusMsg(publishNow ? 'Request published! Tap it below to increase price or invite providers.' : 'Draft saved.');
+    onSuccess: (task) => {
+      qc.invalidateQueries({ queryKey: ['my-tasks'] });
+      qc.invalidateQueries({ queryKey: ['feed'] });
       setTitle('');
       setDescription('');
-      qc.invalidateQueries({ queryKey: ['matching-feed'] });
-      qc.invalidateQueries({ queryKey: ['my-tasks'] });
-      if (res?.id) {
-        router.push(`/tasks/${res.id}`);
-      }
+      setPhotos([]);
+      setFields({});
+      setFormError(null);
+      onCreated();
+      router.push(`/tasks/${task.id}`);
     },
-    onError: (e: Error) => {
-      setStatusMsg(null);
-      setErrorMsg(e.message);
-    },
+    onError: (e: Error) => setFormError(e.message),
   });
 
-  const publishDraftMutation = useMutation({
-    mutationFn: (tid: string) => apiFetch(`/tasks/${tid}/publish`, { method: 'POST' }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['my-tasks'] });
-      qc.invalidateQueries({ queryKey: ['matching-feed'] });
-    },
-  });
+  if (user && user.verificationStatus !== 'VERIFIED') {
+    return (
+      <Screen>
+        <EmptyState
+          icon="shield-checkmark-outline"
+          title="Verify your student status first"
+          message="Posting requests is limited to verified students so everyone on CampusConnect can trust each other."
+          action="Verify now"
+          onAction={() => router.push('/verify')}
+        />
+      </Screen>
+    );
+  }
 
   return (
-    <ScrollView style={styles.container}>
-      <Text style={styles.heading}>Post a Service Request</Text>
+    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <Screen contentStyle={{ paddingTop: 0 }}>
+        {formError ? <Banner tone="danger" icon="alert-circle" message={formError} /> : null}
 
-      <Text style={styles.label}>Category</Text>
-      {loadingCats ? (
-        <ActivityIndicator color={THEME_TOKENS.colors.primary} style={{ marginVertical: 8 }} />
-      ) : (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
-          {(categories?.items || []).map((c) => (
-            <Pressable
-              key={c.id}
-              onPress={() => {
-                setCategoryId(c.id);
-                if (!c.supportsRemote && serviceMode === 'REMOTE') {
-                  setServiceMode('ON_CAMPUS_SYNTHETIC');
-                }
-              }}
-              style={[styles.chip, categoryId === c.id && styles.chipActive]}
-            >
-              <Text style={[styles.chipText, categoryId === c.id && { color: '#fff' }]}>{c.name}</Text>
-            </Pressable>
-          ))}
-        </ScrollView>
-      )}
-
-      {(selectedCategory?.fields || []).map((f: any) => (
-        <View key={f.key}>
-          <Text style={styles.label}>
-            {f.label} {f.required ? '(Required)' : '(Optional)'}
-          </Text>
-          <TextInput
-            style={styles.input}
-            value={categoryFields[f.key] || ''}
-            onChangeText={(val) => setCategoryFields((prev) => ({ ...prev, [f.key]: val }))}
-            placeholder={f.options?.length ? `Options: ${f.options.join(', ')}` : `Enter ${f.label}`}
+        <Card>
+          <AppText variant="heading" style={{ marginBottom: 10 }}>
+            What do you need?
+          </AppText>
+          {isLoading ? (
+            <CardSkeleton count={1} />
+          ) : (
+            <Row wrap gap={0} style={{ marginBottom: 6 }}>
+              {(categories?.items || []).map((c) => (
+                <Chip key={c.id} label={c.name} selected={c.id === categoryId} onPress={() => setCategoryId(c.id)} />
+              ))}
+            </Row>
+          )}
+          {category?.description ? (
+            <AppText variant="caption" tone="muted" style={{ marginBottom: 12 }}>
+              {category.description}
+            </AppText>
+          ) : null}
+          <TextField testID="post-title-input" label="Title" value={title} onChangeText={setTitle} maxLength={140} placeholder="e.g. Help me debug my React Native app" error={errors.title} />
+          <TextField
+            testID="post-desc-input"
+            label="Details"
+            value={description}
+            onChangeText={setDescription}
+            maxLength={2000}
+            multiline
+            placeholder="What's the goal, what have you tried, and what does “done” look like?"
+            error={errors.description}
+            hint={`${description.length}/2000`}
           />
-        </View>
-      ))}
+          {(category?.fields || []).map((f) =>
+            f.fieldType === 'SELECT' && f.options.length ? (
+              <View key={f.key} style={{ marginBottom: 8 }}>
+                <AppText variant="caption" tone="secondary" style={{ marginBottom: 6 }}>
+                  {f.label}
+                  {f.required ? ' *' : ''}
+                </AppText>
+                <Row wrap gap={0}>
+                  {f.options.map((o) => (
+                    <Chip key={o} label={o} selected={fields[f.key] === o} onPress={() => setFields((p) => ({ ...p, [f.key]: o }))} />
+                  ))}
+                </Row>
+                {errors[`field:${f.key}`] ? <AppText variant="caption" tone="danger">Required</AppText> : null}
+              </View>
+            ) : (
+              <TextField
+                key={f.key}
+                label={`${f.label}${f.required ? ' *' : ''}`}
+                value={fields[f.key] || ''}
+                keyboardType={f.fieldType === 'NUMBER' ? 'numeric' : 'default'}
+                onChangeText={(v) => setFields((p) => ({ ...p, [f.key]: v }))}
+                error={errors[`field:${f.key}`]}
+              />
+            ),
+          )}
+          <AppText variant="caption" tone="secondary" style={{ marginBottom: 8 }}>
+            Photos (optional)
+          </AppText>
+          <PhotoStrip
+            photos={photos}
+            onAdd={async () => {
+              const p = await pickImage();
+              if (p) setPhotos((prev) => [...prev, p].slice(0, 4));
+            }}
+            onRemove={(p) => setPhotos((prev) => prev.filter((x) => x.key !== p.key))}
+          />
+        </Card>
 
-      <Text style={styles.label}>Title (min 5 chars)</Text>
-      <TextInput testID="post-title-input" style={styles.input} value={title} onChangeText={setTitle} placeholder="e.g., Remote Linear Algebra Tutoring" />
+        <Card>
+          <AppText variant="heading" style={{ marginBottom: 10 }}>
+            Budget
+          </AppText>
+          <TextField
+            testID="post-price-input"
+            icon="cash-outline"
+            value={priceRupees}
+            onChangeText={(v) => setPriceRupees(v.replace(/[^0-9.]/g, ''))}
+            keyboardType="decimal-pad"
+            error={errors.price}
+            hint={Number.isFinite(pricePaise) ? `Provider stakes a ${inr(deposit)} simulated deposit · you can raise the price later` : undefined}
+          />
+          <Row wrap gap={0}>
+            {PRICE_PRESETS.map((p) => (
+              <Chip key={p} label={`₹${p}`} selected={priceRupees === String(p)} onPress={() => setPriceRupees(String(p))} />
+            ))}
+          </Row>
+        </Card>
 
-      <Text style={styles.label}>Requirements (min 10 chars)</Text>
-      <TextInput
-        testID="post-desc-input"
-        style={[styles.input, { height: 84 }]}
-        multiline
-        value={description}
-        onChangeText={setDescription}
-        placeholder="Describe concepts, schedule expectations, and legitimate remote deliverables..."
-      />
+        <Card>
+          <AppText variant="heading" style={{ marginBottom: 10 }}>
+            When
+          </AppText>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+            {days.map((d) => (
+              <Chip key={d.offset} label={d.label} selected={dayOffset === d.offset} onPress={() => setDayOffset(d.offset)} />
+            ))}
+          </ScrollView>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+            {HOURS.map((h) => (
+              <Chip key={h} label={new Date(2000, 0, 1, h).toLocaleTimeString(undefined, { hour: 'numeric' })} selected={hour === h} onPress={() => setHour(h)} />
+            ))}
+          </ScrollView>
+          <AppText variant="caption" tone={errors.schedule ? 'danger' : 'muted'} style={{ marginBottom: 12 }}>
+            {errors.schedule || `Starts ${formatDateTime(start.toISOString())}`}
+          </AppText>
+          <AppText variant="caption" tone="secondary" style={{ marginBottom: 8 }}>
+            Estimated duration
+          </AppText>
+          <Row wrap gap={0}>
+            {DURATIONS.map((m) => (
+              <Chip key={m} label={m < 60 ? `${m}m` : `${m / 60}h`} selected={duration === m} onPress={() => setDuration(m)} />
+            ))}
+          </Row>
+          <AppText variant="caption" tone="secondary" style={{ marginBottom: 8, marginTop: 4 }}>
+            Must be completed within
+          </AppText>
+          <Row wrap gap={0}>
+            {DEADLINE_DAYS.map((d) => (
+              <Chip key={d} label={`${d} day${d > 1 ? 's' : ''}`} selected={deadlineDays === d} onPress={() => setDeadlineDays(d)} />
+            ))}
+          </Row>
+        </Card>
 
-      <View style={styles.rowGap}>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.label}>Offered Price (INR — Sim)</Text>
-          <TextInput testID="post-price-input" style={styles.input} keyboardType="numeric" value={priceInr} onChangeText={setPriceInr} />
-        </View>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.label}>Duration (minutes)</Text>
-          <TextInput style={styles.input} keyboardType="numeric" value={durationMins} onChangeText={setDurationMins} />
-        </View>
-      </View>
+        <Card>
+          <AppText variant="heading" style={{ marginBottom: 10 }}>
+            How & who
+          </AppText>
+          <Row wrap gap={0}>
+            {(['REMOTE', 'ON_CAMPUS_SYNTHETIC', 'HYBRID'] as ServiceMode[]).map((m) => (
+              <Chip
+                key={m}
+                icon={m === 'REMOTE' ? 'wifi-outline' : m === 'HYBRID' ? 'git-merge-outline' : 'location-outline'}
+                label={m === 'REMOTE' ? 'Remote' : m === 'HYBRID' ? 'Hybrid' : 'On campus'}
+                selected={serviceMode === m}
+                onPress={() => (m === 'REMOTE' && category && !category.supportsRemote ? null : setServiceMode(m))}
+              />
+            ))}
+          </Row>
+          <AppText variant="caption" tone="secondary" style={{ marginBottom: 8, marginTop: 4 }}>
+            Visible to
+          </AppText>
+          <Row wrap gap={0}>
+            {([
+              ['SAME_COLLEGE', 'My college'],
+              ['CITY_WIDE', 'My city'],
+              ['ALL_SUPPORTED_COLLEGES', 'All colleges'],
+            ] as Array<[VisibilityScope, string]>).map(([v, l]) => (
+              <Chip key={v} label={l} selected={visibility === v} onPress={() => setVisibility(v)} />
+            ))}
+          </Row>
+          <TagInput label="Helpful skills (optional)" values={skills} onChange={setSkills} placeholder="react, calculus…" />
+        </Card>
 
-      <Text style={styles.label}>Service Mode</Text>
-      <View style={styles.wrapRow}>
-        {(['REMOTE', 'ON_CAMPUS_SYNTHETIC', 'HYBRID'] as const).map((m) => (
-          <Pressable key={m} onPress={() => setServiceMode(m)} style={[styles.chip, serviceMode === m && styles.chipActive]}>
-            <Text style={[styles.chipText, serviceMode === m && { color: '#fff' }]}>{m}</Text>
-          </Pressable>
-        ))}
-      </View>
-
-      <Text style={styles.label}>Visibility Scope</Text>
-      <View style={styles.wrapRow}>
-        {(['SAME_COLLEGE', 'CITY_WIDE', 'ALL_SUPPORTED_COLLEGES'] as const).map((s) => (
-          <Pressable key={s} onPress={() => setVisibilityScope(s)} style={[styles.chip, visibilityScope === s && styles.chipActive]}>
-            <Text style={[styles.chipText, visibilityScope === s && { color: '#fff' }]}>{s}</Text>
-          </Pressable>
-        ))}
-      </View>
-
-      <Text style={styles.label}>Required Skills (comma separated)</Text>
-      <TextInput style={styles.input} value={skillsText} onChangeText={setSkillsText} />
-
-      <View style={styles.rowGap}>
-        <Pressable
-          style={[styles.secondaryBtn, { flex: 1 }, submitTaskMutation.isPending && { opacity: 0.6 }]}
-          disabled={submitTaskMutation.isPending}
-          onPress={() => submitTaskMutation.mutate(false)}
-        >
-          <Text style={styles.secondaryBtnText}>Save Draft</Text>
-        </Pressable>
-        <Pressable
-          testID="post-publish-btn"
-          style={[styles.btn, { flex: 2 }, submitTaskMutation.isPending && { opacity: 0.6 }]}
-          disabled={submitTaskMutation.isPending}
-          onPress={() => submitTaskMutation.mutate(true)}
-        >
-          <Text style={styles.btnText}>{submitTaskMutation.isPending ? 'Submitting...' : 'Publish Request'}</Text>
-        </Pressable>
-      </View>
-
-      {statusMsg && <Text style={styles.status}>{statusMsg}</Text>}
-      {errorMsg && <Text style={styles.err}>{errorMsg}</Text>}
-
-      <View style={styles.mySection}>
-        <View style={styles.rowBetween}>
-          <Text style={styles.subHeading}>My Service Requests ({myTasks?.items?.length || 0})</Text>
-          <Pressable onPress={() => refetchMyTasks()}>
-            <Text style={styles.link}>Refresh</Text>
-          </Pressable>
-        </View>
-        {(myTasks?.items || []).map((t) => (
-          <View key={t.id} style={styles.myCard}>
-            <View style={styles.rowBetween}>
-              <Text style={styles.myTitle}>{t.title}</Text>
-              <Text style={styles.myPrice}>{formatPaiseToInr(t.currentPricePaise)}</Text>
-            </View>
-            <Text style={styles.myMeta}>
-              Status: {t.status} • v{t.priceVersion} • {t.visibilityScope}
-            </Text>
-            <View style={styles.rowGap}>
-              <Pressable style={styles.smallBtn} onPress={() => router.push(`/tasks/${t.id}`)}>
-                <Text style={styles.smallBtnText}>Manage / Price / Invite</Text>
-              </Pressable>
-              {t.status === 'DRAFT' && (
-                <Pressable style={[styles.smallBtn, { backgroundColor: THEME_TOKENS.colors.success }]} onPress={() => publishDraftMutation.mutate(t.id)}>
-                  <Text style={styles.smallBtnText}>Publish</Text>
-                </Pressable>
-              )}
-            </View>
-          </View>
-        ))}
-      </View>
-    </ScrollView>
+        <Row gap={10}>
+          <Button title="Save draft" variant="secondary" style={{ flex: 1 }} disabled={submit.isPending} onPress={() => validate() && submit.mutate(false)} />
+          <Button
+            testID="post-publish-btn"
+            title="Publish request"
+            icon="paper-plane-outline"
+            style={{ flex: 2 }}
+            loading={submit.isPending}
+            onPress={() => validate() && submit.mutate(true)}
+          />
+        </Row>
+        {Object.keys(errors).length ? (
+          <AppText variant="caption" tone="danger" style={{ marginTop: 10, textAlign: 'center' }}>
+            Please fix the highlighted fields.
+          </AppText>
+        ) : null}
+        <View style={{ height: 8 }} />
+      </Screen>
+    </KeyboardAvoidingView>
   );
 }
 
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: THEME_TOKENS.colors.background, padding: 16 },
-  heading: { fontSize: 20, fontWeight: '800', color: THEME_TOKENS.colors.textPrimary, marginBottom: 14 },
-  subHeading: { fontSize: 16, fontWeight: '800', color: THEME_TOKENS.colors.textPrimary },
-  label: { fontSize: 12, fontWeight: '600', color: THEME_TOKENS.colors.textSecondary, marginBottom: 4 },
-  input: { backgroundColor: '#fff', borderWidth: 1, borderColor: THEME_TOKENS.colors.border, borderRadius: 10, padding: 11, marginBottom: 12 },
-  rowGap: { flexDirection: 'row', gap: 10 },
-  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 },
-  wrapRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 12 },
-  chip: { paddingHorizontal: 11, paddingVertical: 7, borderRadius: 999, backgroundColor: THEME_TOKENS.colors.surfaceMuted, marginRight: 6 },
-  chipActive: { backgroundColor: THEME_TOKENS.colors.primary },
-  chipText: { fontSize: 11, color: THEME_TOKENS.colors.textPrimary, fontWeight: '600' },
-  btn: { backgroundColor: THEME_TOKENS.colors.primary, padding: 13, borderRadius: 10, alignItems: 'center' },
-  btnText: { color: '#fff', fontWeight: '700', fontSize: 14 },
-  secondaryBtn: { backgroundColor: '#fff', borderWidth: 1, borderColor: THEME_TOKENS.colors.primary, padding: 13, borderRadius: 10, alignItems: 'center' },
-  secondaryBtnText: { color: THEME_TOKENS.colors.primary, fontWeight: '700', fontSize: 14 },
-  status: { marginTop: 12, fontSize: 13, color: THEME_TOKENS.colors.success, fontWeight: '600' },
-  err: { marginTop: 12, fontSize: 13, color: THEME_TOKENS.colors.danger, fontWeight: '600' },
-  mySection: { marginTop: 24, marginBottom: 40 },
-  myCard: { backgroundColor: '#fff', borderRadius: 10, padding: 12, marginTop: 10, borderWidth: 1, borderColor: THEME_TOKENS.colors.border },
-  myTitle: { fontSize: 14, fontWeight: '700', color: THEME_TOKENS.colors.textPrimary, flex: 1 },
-  myPrice: { fontSize: 14, fontWeight: '800', color: THEME_TOKENS.colors.primary },
-  myMeta: { fontSize: 11, color: THEME_TOKENS.colors.textMuted, marginBottom: 8 },
-  smallBtn: { backgroundColor: THEME_TOKENS.colors.primary, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 7 },
-  smallBtnText: { color: '#fff', fontSize: 11, fontWeight: '700' },
-  link: { color: THEME_TOKENS.colors.primary, fontWeight: '700', fontSize: 12 },
-});
+function MyRequests() {
+  const t = useTheme();
+  const [status, setStatus] = useState<'active' | 'all'>('active');
+  const { data, isLoading, refetch, isRefetching } = useQuery({
+    queryKey: ['my-tasks', status],
+    queryFn: () =>
+      apiFetch<{ items: ServiceTask[] }>(`/tasks?mine=true${status === 'active' ? '&status=DRAFT,OPEN,RESERVED,BOOKED' : ''}`),
+  });
+  return (
+    <FlatList
+      data={data?.items || []}
+      keyExtractor={(i) => i.id}
+      contentContainerStyle={{ padding: 16, paddingTop: 0, paddingBottom: 40 }}
+      onRefresh={refetch}
+      refreshing={isRefetching}
+      ListHeaderComponent={
+        <Row style={{ marginBottom: 8 }}>
+          <Chip label="Active" selected={status === 'active'} onPress={() => setStatus('active')} />
+          <Chip label="All" selected={status === 'all'} onPress={() => setStatus('all')} />
+        </Row>
+      }
+      renderItem={({ item }) => <TaskCard task={item} showStatus onPress={() => router.push(`/tasks/${item.id}`)} />}
+      ListEmptyComponent={
+        isLoading ? (
+          <CardSkeleton />
+        ) : (
+          <EmptyState icon="document-text-outline" title="No requests yet" message="Requests you post appear here so you can manage pricing, invites and photos." />
+        )
+      }
+      style={{ backgroundColor: t.colors.background }}
+    />
+  );
+}

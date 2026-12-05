@@ -1,87 +1,93 @@
 import React, { useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { KeyboardAvoidingView, Platform, Pressable } from 'react-native';
 import { router } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
+import { loginSchema } from '@campus-connect/validation';
+import type { AuthSessionResponse } from '@campus-connect/shared-types';
 import { apiFetch } from '../../src/services/api';
 import { useAuth } from '../../src/providers/AppProviders';
-import { BRANDING, THEME_TOKENS } from '@campus-connect/config';
+import { AppText, Banner, Button, Screen, TextField } from '../../src/components/ui';
+import { useTheme } from '../../src/theme/ThemeProvider';
 
 export default function LoginScreen() {
   const { signInWithToken } = useAuth();
+  const t = useTheme();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [submitting, setSubmitting] = useState(false);
+  const [showPw, setShowPw] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   const onLogin = async () => {
-    if (!email.trim() || !password) {
-      setError('Email and password are required.');
-      return;
-    }
+    const parsed = loginSchema.safeParse({ email: email.trim(), password });
+    if (!parsed.success) return setError('Enter a valid email and your password.');
     try {
-      setSubmitting(true);
+      setBusy(true);
       setError(null);
-      const res: any = await apiFetch('/auth/login', {
+      const res = await apiFetch<AuthSessionResponse>('/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ email: email.trim(), password }),
+        body: JSON.stringify(parsed.data),
         skipAuthRefresh: true,
       });
       await signInWithToken(res.accessToken || res.token, res.refreshToken);
       router.replace('/(tabs)/explore');
-    } catch (e: any) {
-      setError(e.message);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : 'Sign in failed');
     } finally {
-      setSubmitting(false);
+      setBusy(false);
     }
   };
 
   return (
-    <View style={styles.container}>
-      <Text style={styles.brand}>{BRANDING.appName}</Text>
-      <Text style={styles.sub}>{BRANDING.tagline}</Text>
-
-      <TextInput
-        testID="login-email-input"
-        style={styles.input}
-        placeholder="College Email"
-        autoCapitalize="none"
-        keyboardType="email-address"
-        value={email}
-        onChangeText={setEmail}
-      />
-      <TextInput
-        testID="login-password-input"
-        style={styles.input}
-        placeholder="Password"
-        secureTextEntry
-        value={password}
-        onChangeText={setPassword}
-      />
-      {error && <Text style={styles.err}>{error}</Text>}
-
-      <Pressable testID="login-submit-btn" style={[styles.btn, submitting && styles.btnDisabled]} onPress={onLogin} disabled={submitting}>
-        <Text style={styles.btnText}>{submitting ? 'Signing In...' : 'Sign In'}</Text>
-      </Pressable>
-
-      <Pressable onPress={() => router.push('/(auth)/register')} style={styles.linkWrap}>
-        <Text style={styles.link}>Need an account? Register with Invite Code</Text>
-      </Pressable>
-      <Pressable onPress={() => router.push('/(auth)/forgot-password')} style={styles.linkWrap}>
-        <Text style={styles.linkMuted}>Forgot password?</Text>
-      </Pressable>
-    </View>
+    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <Screen edges={['top', 'bottom']} contentStyle={{ paddingTop: 24 }}>
+        <Pressable onPress={() => router.back()} hitSlop={10} style={{ marginBottom: 20 }}>
+          <Ionicons name="arrow-back" size={24} color={t.colors.textPrimary} />
+        </Pressable>
+        <AppText variant="title">Welcome back</AppText>
+        <AppText variant="body" tone="secondary" style={{ marginTop: 6, marginBottom: 24 }}>
+          Sign in to pick up where you left off.
+        </AppText>
+        {error ? <Banner tone="danger" icon="alert-circle" message={error} /> : null}
+        <TextField
+          testID="login-email-input"
+          label="Email"
+          icon="mail-outline"
+          value={email}
+          onChangeText={setEmail}
+          autoCapitalize="none"
+          keyboardType="email-address"
+          autoComplete="email"
+          placeholder="you@college.edu"
+        />
+        <TextField
+          testID="login-password-input"
+          label="Password"
+          icon="lock-closed-outline"
+          value={password}
+          onChangeText={setPassword}
+          secureTextEntry={!showPw}
+          autoComplete="password"
+          placeholder="Your password"
+          onSubmitEditing={onLogin}
+          right={
+            <Pressable onPress={() => setShowPw((v) => !v)} hitSlop={8}>
+              <Ionicons name={showPw ? 'eye-off-outline' : 'eye-outline'} size={18} color={t.colors.textMuted} />
+            </Pressable>
+          }
+        />
+        <Pressable onPress={() => router.push('/(auth)/forgot-password')} style={{ alignSelf: 'flex-end', marginBottom: 20 }}>
+          <AppText variant="caption" tone="brand">
+            Forgot password?
+          </AppText>
+        </Pressable>
+        <Button testID="login-submit-btn" title="Sign in" size="lg" loading={busy} onPress={onLogin} full />
+        <Pressable onPress={() => router.replace('/(auth)/register')} style={{ marginTop: 22, alignItems: 'center' }}>
+          <AppText variant="caption" tone="secondary">
+            New here? <AppText variant="caption" tone="brand">Create an account</AppText>
+          </AppText>
+        </Pressable>
+      </Screen>
+    </KeyboardAvoidingView>
   );
 }
-
-const styles = StyleSheet.create({
-  container: { flex: 1, justifyContent: 'center', padding: 24, backgroundColor: THEME_TOKENS.colors.background },
-  brand: { fontSize: 28, fontWeight: '800', color: THEME_TOKENS.colors.primary, textAlign: 'center' },
-  sub: { fontSize: 14, color: THEME_TOKENS.colors.textSecondary, textAlign: 'center', marginBottom: 24 },
-  input: { backgroundColor: '#fff', borderWidth: 1, borderColor: THEME_TOKENS.colors.border, borderRadius: 10, padding: 12, marginBottom: 12 },
-  btn: { backgroundColor: THEME_TOKENS.colors.primary, padding: 14, borderRadius: 10, alignItems: 'center' },
-  btnDisabled: { opacity: 0.6 },
-  btnText: { color: '#fff', fontWeight: '700', fontSize: 15 },
-  err: { color: THEME_TOKENS.colors.danger, marginBottom: 10, textAlign: 'center', fontWeight: '600' },
-  linkWrap: { marginTop: 14 },
-  link: { color: THEME_TOKENS.colors.primary, textAlign: 'center', fontWeight: '600' },
-  linkMuted: { color: THEME_TOKENS.colors.textMuted, textAlign: 'center', fontSize: 13 },
-});

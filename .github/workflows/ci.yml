@@ -42,7 +42,7 @@ jobs:
           cache: 'pnpm'
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.12'
           cache: 'pip'
           cache-dependency-path: apps/api/requirements-dev.lock.txt
       - name: Install locked Node.js workspace dependencies
@@ -62,3 +62,5 @@ jobs:
         run: |
           pnpm test
           pnpm test:e2e
+      - name: PostgreSQL performance benchmark (fails on any request error)
+        run: pnpm benchmark

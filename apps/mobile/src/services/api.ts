@@ -24,8 +24,9 @@ async function rawFetch(path: string, options: RequestInit, token: string | null
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
+    const isRawBody = typeof Blob !== 'undefined' && options.body instanceof Blob;
     const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
+      ...(isRawBody ? {} : { 'Content-Type': 'application/json' }),
       ...(options.headers as Record<string, string>),
     };
     if (token) headers.Authorization = `Bearer ${token}`;
@@ -110,4 +111,28 @@ export async function apiFetch<T>(
     throw new ApiError(res.status, msg, data?.detail || data?.error?.details);
   }
   return data as T;
+}
+
+/** Build a query string, skipping empty values and repeating array params. */
+export function qs(params: Record<string, string | number | boolean | null | undefined | string[]>): string {
+  const sp = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v === undefined || v === null || v === '') continue;
+    if (Array.isArray(v)) v.forEach((x) => sp.append(k, x));
+    else sp.set(k, String(v));
+  }
+  const out = sp.toString();
+  return out ? `?${out}` : '';
+}
+
+/** Upload a local image URI (from the picker) as a raw request body. */
+export async function uploadImage<T>(path: string, uri: string, mimeType?: string | null): Promise<T> {
+  const fileRes = await fetch(uri);
+  const blob = await fileRes.blob();
+  const type = mimeType || blob.type || 'image/jpeg';
+  return apiFetch<T>(path, {
+    method: 'POST',
+    body: blob,
+    headers: { 'Content-Type': type },
+  });
 }

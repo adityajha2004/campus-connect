@@ -71,6 +71,7 @@ class CreateCollegeReq(BaseModel):
 
 class UpdateCollegeReq(BaseModel):
     isActive: Optional[bool] = None
+    approvedDomains: Optional[List[str]] = None
     syntheticZones: Optional[List[Dict[str, Any]]] = None
 
 
@@ -449,6 +450,20 @@ def admin_update_college(
         )
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="College not found")
+        if req.approvedDomains is not None:
+            domains = sorted({d.strip().lower().lstrip("@") for d in req.approvedDomains if d.strip()})
+            for d in domains:
+                if "." not in d or " " in d or len(d) > 120:
+                    raise HTTPException(status_code=400, detail=f"Invalid email domain: {d}")
+            taken = conn.execute(
+                "SELECT domain FROM college_domains WHERE domain = ANY(%s) AND college_id <> %s",
+                (domains, college_id),
+            ).fetchall()
+            if taken:
+                raise HTTPException(status_code=409, detail=f"Domain already assigned to another college: {taken[0]['domain']}")
+            conn.execute("DELETE FROM college_domains WHERE college_id = %s", (college_id,))
+            for d in domains:
+                conn.execute("INSERT INTO college_domains (college_id, domain) VALUES (%s, %s)", (college_id, d))
         record_audit_log(conn, actor_id=admin["id"], action="COLLEGE_UPDATED", entity_type="COLLEGE", entity_id=college_id)
         return {"id": college_id, "updated": True}
 

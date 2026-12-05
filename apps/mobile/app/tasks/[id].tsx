@@ -1,280 +1,349 @@
-import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { router, useLocalSearchParams } from 'expo-router';
+import React, { useState } from 'react';
+import { Image, Pressable, ScrollView, useWindowDimensions, View } from 'react-native';
+import { Stack, router, useLocalSearchParams } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { apiFetch } from '../../src/services/api';
+import { labelFor } from '@campus-connect/config';
+import type { PriceRevision, RecommendedProvider, ServiceTask, TaskPhoto } from '@campus-connect/shared-types';
+import { ApiError, apiFetch, uploadImage } from '../../src/services/api';
 import { useAuth } from '../../src/providers/AppProviders';
-import { THEME_TOKENS, formatPaiseToInr } from '@campus-connect/config';
+import {
+  AppText,
+  Avatar,
+  Badge,
+  Banner,
+  Button,
+  Card,
+  EmptyState,
+  ErrorState,
+  InfoRow,
+  LoadingState,
+  Row,
+  Screen,
+  SectionHeader,
+  StatusPill,
+  TextField,
+  useFlash,
+} from '../../src/components/ui';
+import { PhotoStrip, pickImage } from '../../src/components/PhotoPicker';
+import { useTheme } from '../../src/theme/ThemeProvider';
+import { confirmAction } from '../../src/lib/confirm';
+import { formatDateTime, formatDuration, inr, makeClientId, relativeTime, rupeesToPaise } from '../../src/lib/format';
 
 export default function TaskDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { user } = useAuth();
+  const t = useTheme();
   const qc = useQueryClient();
-  const [newPriceInr, setNewPriceInr] = useState('');
+  const { width } = useWindowDimensions();
+  const [flash, showFlash] = useFlash();
+  const [newPrice, setNewPrice] = useState('');
+  const [editing, setEditing] = useState(false);
   const [editTitle, setEditTitle] = useState('');
   const [editDesc, setEditDesc] = useState('');
-  const [editing, setEditing] = useState(false);
-  const [feedback, setFeedback] = useState<string | null>(null);
 
-  const { data: task, isLoading, error, refetch } = useQuery({
-    queryKey: ['task', id],
-    queryFn: () => apiFetch<any>(`/tasks/${id}`),
-  });
+  const taskQ = useQuery({ queryKey: ['task', id], queryFn: () => apiFetch<ServiceTask>(`/tasks/${id}`) });
+  const task = taskQ.data;
+  const isOwner = !!task && task.requesterId === user?.id;
 
-  useEffect(() => {
-    if (task) {
-      setEditTitle(task.title || '');
-      setEditDesc(task.description || '');
-    }
-  }, [task]);
-
-  const { data: priceHistory } = useQuery({
+  const historyQ = useQuery({
     queryKey: ['task-price-history', id],
     enabled: !!task,
-    queryFn: () => apiFetch<{ items: any[] }>(`/tasks/${id}/price-history`),
+    queryFn: () => apiFetch<{ items: PriceRevision[] }>(`/tasks/${id}/price-history`),
   });
-
-  const { data: providers } = useQuery({
+  const providersQ = useQuery({
     queryKey: ['recommended-providers', id],
-    enabled: !!task && task.requesterId === user?.id && task.status === 'OPEN',
-    queryFn: () => apiFetch<{ items: any[] }>(`/matching/tasks/${id}/providers`),
+    enabled: isOwner && task?.status === 'OPEN',
+    queryFn: () => apiFetch<{ items: RecommendedProvider[]; totalEligible: number }>(`/matching/tasks/${id}/providers?limit=10`),
   });
 
-  const saveEditMut = useMutation({
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ['task', id] });
+    qc.invalidateQueries({ queryKey: ['task-price-history', id] });
+    qc.invalidateQueries({ queryKey: ['my-tasks'] });
+    qc.invalidateQueries({ queryKey: ['feed'] });
+  };
+  const onErr = (e: Error) => {
+    showFlash(e.message, 'danger');
+    if (e instanceof ApiError && e.status === 409) refresh();
+  };
+
+  const accept = useMutation({
     mutationFn: () =>
-      apiFetch(`/tasks/${id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ title: editTitle.trim(), description: editDesc.trim() }),
-      }),
-    onSuccess: () => {
-      setEditing(false);
-      setFeedback('Request updated.');
-      qc.invalidateQueries({ queryKey: ['task', id] });
-      qc.invalidateQueries({ queryKey: ['my-tasks'] });
-    },
-    onError: (e: Error) => setFeedback(e.message),
-  });
-
-  const publishMut = useMutation({
-    mutationFn: () => apiFetch(`/tasks/${id}/publish`, { method: 'POST' }),
-    onSuccess: () => {
-      setFeedback('Request published!');
-      qc.invalidateQueries({ queryKey: ['task', id] });
-      qc.invalidateQueries({ queryKey: ['my-tasks'] });
-      qc.invalidateQueries({ queryKey: ['matching-feed'] });
-    },
-    onError: (e: Error) => setFeedback(e.message),
-  });
-
-  const cancelMut = useMutation({
-    mutationFn: () => apiFetch(`/tasks/${id}/cancel`, { method: 'POST' }),
-    onSuccess: () => {
-      setFeedback('Request cancelled.');
-      qc.invalidateQueries({ queryKey: ['task', id] });
-      qc.invalidateQueries({ queryKey: ['my-tasks'] });
-      qc.invalidateQueries({ queryKey: ['matching-feed'] });
-    },
-    onError: (e: Error) => setFeedback(e.message),
-  });
-
-  const bumpPrice = useMutation({
-    mutationFn: () =>
-      apiFetch(`/tasks/${id}/increase-price`, {
+      apiFetch<{ orderId: string }>(`/tasks/${id}/accept`, {
         method: 'POST',
-        body: JSON.stringify({
-          newPricePaise: Math.round(Number(newPriceInr) * 100),
-          expectedPriceVersion: task.priceVersion,
-        }),
-      }),
-    onSuccess: () => {
-      setFeedback('Offered price increased and propagated.');
-      setNewPriceInr('');
-      qc.invalidateQueries({ queryKey: ['task', id] });
-      qc.invalidateQueries({ queryKey: ['task-price-history', id] });
-      qc.invalidateQueries({ queryKey: ['matching-feed'] });
-    },
-    onError: (e: Error) => setFeedback(e.message),
-  });
-
-  const invite = useMutation({
-    mutationFn: (providerId: string) =>
-      apiFetch(`/tasks/${id}/invitations`, {
-        method: 'POST',
-        body: JSON.stringify({ providerId }),
-      }),
-    onSuccess: () => setFeedback('Service invitation sent to recommended provider.'),
-    onError: (e: Error) => setFeedback(e.message),
-  });
-
-  const acceptMut = useMutation({
-    mutationFn: () =>
-      apiFetch<any>(`/tasks/${id}/accept`, {
-        method: 'POST',
-        body: JSON.stringify({
-          expectedPriceVersion: task.priceVersion,
-          idempotencyKey: `acc-${id}-v${task.priceVersion}`,
-        }),
+        body: JSON.stringify({ expectedPriceVersion: task!.priceVersion, idempotencyKey: makeClientId(`acc-${id}-v${task!.priceVersion}`) }),
       }),
     onSuccess: (res) => {
-      qc.invalidateQueries({ queryKey: ['matching-feed'] });
+      qc.invalidateQueries({ queryKey: ['feed'] });
       qc.invalidateQueries({ queryKey: ['orders'] });
       router.replace(`/orders/${res.orderId}`);
     },
-    onError: (e: any) => {
-      setFeedback(e.message);
-      if (e.status === 409) refetch();
+    onError: onErr,
+  });
+  const publish = useMutation({ mutationFn: () => apiFetch(`/tasks/${id}/publish`, { method: 'POST' }), onSuccess: () => (refresh(), showFlash('Published — providers can now see it.')), onError: onErr });
+  const cancel = useMutation({ mutationFn: () => apiFetch(`/tasks/${id}/cancel`, { method: 'POST' }), onSuccess: () => (refresh(), showFlash('Request cancelled.')), onError: onErr });
+  const saveEdit = useMutation({
+    mutationFn: () => apiFetch(`/tasks/${id}`, { method: 'PATCH', body: JSON.stringify({ title: editTitle.trim(), description: editDesc.trim() }) }),
+    onSuccess: () => (setEditing(false), refresh(), showFlash('Changes saved.')),
+    onError: onErr,
+  });
+  const bump = useMutation({
+    mutationFn: () =>
+      apiFetch(`/tasks/${id}/increase-price`, {
+        method: 'POST',
+        body: JSON.stringify({ newPricePaise: rupeesToPaise(newPrice), expectedPriceVersion: task!.priceVersion }),
+      }),
+    onSuccess: () => (setNewPrice(''), refresh(), showFlash('Price raised — invited providers were notified.')),
+    onError: onErr,
+  });
+  const invite = useMutation({
+    mutationFn: (providerId: string) => apiFetch<{ duplicate?: boolean }>(`/tasks/${id}/invitations`, { method: 'POST', body: JSON.stringify({ providerId }) }),
+    onSuccess: (r) => showFlash(r.duplicate ? 'Already invited.' : 'Invitation sent.'),
+    onError: onErr,
+  });
+  const addPhoto = useMutation({
+    mutationFn: async () => {
+      const p = await pickImage();
+      if (!p) return null;
+      return uploadImage(`/tasks/${id}/photos`, p.uri, p.mimeType);
     },
+    onSuccess: (r) => r && refresh(),
+    onError: onErr,
+  });
+  const removePhoto = useMutation({
+    mutationFn: (photoId: string) => apiFetch(`/tasks/${id}/photos/${photoId}`, { method: 'DELETE' }),
+    onSuccess: refresh,
+    onError: onErr,
   });
 
-  if (isLoading) return <View style={styles.center}><ActivityIndicator color={THEME_TOKENS.colors.primary} /></View>;
-  if (error || !task) {
+  if (taskQ.isLoading) return <LoadingState />;
+  if (taskQ.error || !task) {
     return (
-      <View style={styles.center}>
-        <Text style={styles.err}>{(error as Error)?.message || 'Task unavailable'}</Text>
-        <Pressable style={styles.btn} onPress={() => router.back()}>
-          <Text style={styles.btnText}>Back</Text>
-        </Pressable>
-      </View>
+      <Screen>
+        <ErrorState error={taskQ.error || new Error('Request unavailable')} onRetry={() => taskQ.refetch()} />
+      </Screen>
     );
   }
 
-  const isOwner = task.requesterId === user?.id;
+  const editable = isOwner && (task.status === 'DRAFT' || task.status === 'OPEN');
+  const minBump = Math.ceil(task.currentPricePaise / 100) + 10;
+  const fieldEntries = Object.entries(task.categoryFields || {}).filter(([, v]) => v !== '' && v != null);
 
   return (
-    <ScrollView style={styles.container}>
-      <Pressable onPress={() => router.back()} style={{ marginBottom: 10 }}>
-        <Text style={styles.backLink}>← Back</Text>
-      </Pressable>
+    <>
+      <Stack.Screen options={{ title: task.categoryName || 'Request' }} />
+      <Screen padded={false} refreshing={taskQ.isRefetching} onRefresh={() => taskQ.refetch()}>
+        {task.photos.length ? (
+          <ScrollView horizontal pagingEnabled showsHorizontalScrollIndicator={false}>
+            {task.photos.map((p: TaskPhoto) => (
+              <Image key={p.id} source={{ uri: p.url }} style={{ width, height: 230, backgroundColor: t.colors.surfaceMuted }} resizeMode="cover" />
+            ))}
+          </ScrollView>
+        ) : null}
+        <View style={{ padding: 16 }}>
+          {flash}
+          <Row style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+            <Row gap={6}>
+              <StatusPill status={task.status} />
+              <Badge label={labelFor(task.serviceMode)} icon={task.serviceMode === 'REMOTE' ? 'wifi-outline' : 'location-outline'} />
+            </Row>
+            <AppText variant="caption" tone="muted">
+              Posted {relativeTime(task.createdAt)}
+            </AppText>
+          </Row>
+          <AppText variant="title">{task.title}</AppText>
+          <Row style={{ alignItems: 'flex-end', marginTop: 8, marginBottom: 14 }} gap={8}>
+            <AppText testID="task-detail-price" variant="display" tone="brand">
+              {inr(task.currentPricePaise)}
+            </AppText>
+            {task.currentPricePaise > task.initialPricePaise ? (
+              <AppText variant="caption" tone="success" style={{ marginBottom: 6 }}>
+                ↑ raised from {inr(task.initialPricePaise)}
+              </AppText>
+            ) : null}
+          </Row>
 
-      <View style={styles.card}>
-        <Text style={styles.title}>{task.title}</Text>
-        <Text testID="task-detail-price" style={styles.price}>
-          {formatPaiseToInr(task.currentPricePaise)} (v{task.priceVersion})
-        </Text>
-        <Text style={styles.desc}>{task.description}</Text>
-        <Text style={styles.meta}>
-          Status: {task.status} • Mode: {task.serviceMode} • Scope: {task.visibilityScope}
-        </Text>
-        {task.estimatedDepositPaise != null && (
-          <Text style={styles.meta}>
-            Provider Simulated Security Deposit Required: {formatPaiseToInr(task.estimatedDepositPaise)}
-          </Text>
-        )}
+          {!isOwner && task.status === 'OPEN' && user?.verificationStatus !== 'VERIFIED' ? (
+            <Banner tone="warning" icon="shield-outline" message="Verify your student status to accept requests." action="Verify now" onAction={() => router.push('/verify')} />
+          ) : null}
 
-        {!isOwner && task.status === 'OPEN' && (
-          <Pressable testID="task-detail-accept-btn" style={[styles.btn, { marginTop: 12 }]} onPress={() => acceptMut.mutate()} disabled={acceptMut.isPending}>
-            <Text style={styles.btnText}>{acceptMut.isPending ? 'Accepting...' : `Accept Request (${formatPaiseToInr(task.currentPricePaise)})`}</Text>
-          </Pressable>
-        )}
-      </View>
+          <Card>
+            <AppText variant="body" style={{ lineHeight: 22 }}>
+              {task.description}
+            </AppText>
+            {task.requiredSkills.length ? (
+              <Row wrap gap={6} style={{ marginTop: 12 }}>
+                {task.requiredSkills.map((s) => (
+                  <Badge key={s} label={s} tone="brand" />
+                ))}
+              </Row>
+            ) : null}
+          </Card>
 
-      {isOwner && (task.status === 'DRAFT' || task.status === 'OPEN') && (
-        <View style={styles.card}>
-          <View style={styles.rowBetween}>
-            <Text style={styles.section}>Manage Request</Text>
-            <Pressable onPress={() => setEditing((v) => !v)}>
-              <Text style={styles.backLink}>{editing ? 'Cancel Edit' : 'Edit Details'}</Text>
-            </Pressable>
-          </View>
-          {editing && (
-            <>
-              <TextInput style={styles.input} value={editTitle} onChangeText={setEditTitle} placeholder="Title" />
-              <TextInput style={[styles.input, { height: 70 }]} multiline value={editDesc} onChangeText={setEditDesc} placeholder="Description" />
-              <Pressable style={[styles.btn, { marginBottom: 10 }]} onPress={() => saveEditMut.mutate()}>
-                <Text style={styles.btnText}>Save Changes</Text>
-              </Pressable>
-            </>
-          )}
-          <View style={styles.row}>
-            {task.status === 'DRAFT' && (
-              <Pressable style={[styles.btn, { flex: 1, backgroundColor: THEME_TOKENS.colors.success }]} onPress={() => publishMut.mutate()}>
-                <Text style={styles.btnText}>Publish Now</Text>
-              </Pressable>
-            )}
-            <Pressable style={[styles.btn, { flex: 1, backgroundColor: THEME_TOKENS.colors.danger }]} onPress={() => cancelMut.mutate()}>
-              <Text style={styles.btnText}>Cancel Request</Text>
-            </Pressable>
-          </View>
-        </View>
-      )}
+          <Card>
+            <InfoRow icon="calendar-outline" label="Starts" value={formatDateTime(task.preferredStartAt)} />
+            <InfoRow icon="time-outline" label="Duration" value={formatDuration(task.estimatedDurationMinutes)} />
+            <InfoRow icon="flag-outline" label="Complete by" value={formatDateTime(task.completionDeadlineAt)} />
+            <InfoRow icon="hourglass-outline" label="Listing closes" value={relativeTime(task.expiresAt)} />
+            <InfoRow icon="eye-outline" label="Visible to" value={labelFor(task.visibilityScope)} />
+            {task.estimatedDepositPaise != null ? (
+              <InfoRow icon="shield-checkmark-outline" label="Provider deposit (simulated)" value={inr(task.estimatedDepositPaise)} />
+            ) : null}
+            {fieldEntries.map(([k, v]) => (
+              <InfoRow key={k} icon="information-circle-outline" label={k.replace(/_/g, ' ')} value={String(v)} />
+            ))}
+          </Card>
 
-      {isOwner && task.status === 'OPEN' && (
-        <View style={styles.card}>
-          <Text style={styles.section}>Increase Offered Price (Dynamic Pricing)</Text>
-          <View style={styles.row}>
-            <TextInput
-              testID="bump-price-input"
-              style={[styles.input, { flex: 1, marginBottom: 0 }]}
-              keyboardType="numeric"
-              value={newPriceInr}
-              onChangeText={setNewPriceInr}
-              placeholder="New INR price"
-            />
-            <Pressable testID="bump-price-btn" style={styles.btn} onPress={() => bumpPrice.mutate()} disabled={bumpPrice.isPending}>
-              <Text style={styles.btnText}>Increase</Text>
-            </Pressable>
-          </View>
-        </View>
-      )}
-
-      {(priceHistory?.items || []).length > 0 && (
-        <View style={styles.card}>
-          <Text style={styles.section}>Price Revision History</Text>
-          {(priceHistory?.items || []).map((ph) => (
-            <Text key={ph.id} style={styles.meta}>
-              v{ph.revisionNumber}: {formatPaiseToInr(ph.previousPricePaise)} → {formatPaiseToInr(ph.newPricePaise)}
-            </Text>
-          ))}
-        </View>
-      )}
-
-      {isOwner && task.status === 'OPEN' && (
-        <View style={styles.card}>
-          <Text style={styles.section}>Recommended Eligible Providers</Text>
-          {(providers?.items || []).length === 0 ? (
-            <Text style={styles.meta}>No eligible providers available for this window yet.</Text>
-          ) : (
-            (providers?.items || []).map((p) => (
-              <View key={p.providerId} style={styles.provCard}>
+          {!isOwner ? (
+            <Card onPress={() => router.push(`/users/${task.requesterId}`)}>
+              <Row gap={12}>
+                <Avatar uri={task.requesterAvatarUrl} name={task.requesterName} size={44} verified={!!task.requesterVerified} />
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.provName}>
-                    {p.displayName} ({p.verificationStatus})
-                  </Text>
-                  <Text style={styles.meta}>
-                    {p.collegeName} • ★ {p.categoryRating || 'New'} ({p.categoryReviewCount}) • {p.categoryCompletedCount} done • {p.proximityBand} • Match {(p.matchScore * 100).toFixed(0)}%
-                  </Text>
+                  <AppText variant="bodyStrong">{task.requesterName}</AppText>
+                  <AppText variant="caption" tone="muted">
+                    {task.collegeName}
+                    {task.requesterRating ? ` · ★ ${task.requesterRating.toFixed(1)}` : ''}
+                  </AppText>
                 </View>
-                <Pressable style={styles.btn} onPress={() => invite.mutate(p.providerId)}>
-                  <Text style={styles.btnText}>Invite</Text>
-                </Pressable>
-              </View>
-            ))
-          )}
-        </View>
-      )}
+                <AppText variant="caption" tone="brand">
+                  View profile
+                </AppText>
+              </Row>
+            </Card>
+          ) : null}
 
-      {feedback && <Text style={styles.feedback}>{feedback}</Text>}
-    </ScrollView>
+          {!isOwner && task.status === 'OPEN' ? (
+            <Button
+              testID="task-detail-accept-btn"
+              title={`Accept for ${inr(task.currentPricePaise)}`}
+              icon="checkmark-circle-outline"
+              size="lg"
+              full
+              loading={accept.isPending}
+              disabled={user?.verificationStatus !== 'VERIFIED'}
+              onPress={async () => {
+                const ok = await confirmAction(
+                  'Accept this request?',
+                  `You'll have 15 minutes to confirm a ${inr(task.estimatedDepositPaise || 0)} simulated security deposit. It's returned when the job is completed.`,
+                  'Accept',
+                );
+                if (ok) accept.mutate();
+              }}
+            />
+          ) : null}
+
+          {editable ? (
+            <>
+              <SectionHeader title="Manage request" action={editing ? 'Cancel' : 'Edit details'} onAction={() => {
+                setEditTitle(task.title);
+                setEditDesc(task.description);
+                setEditing((v) => !v);
+              }} />
+              {editing ? (
+                <Card>
+                  <TextField label="Title" value={editTitle} onChangeText={setEditTitle} maxLength={140} />
+                  <TextField label="Details" value={editDesc} onChangeText={setEditDesc} multiline maxLength={2000} />
+                  <Button title="Save changes" loading={saveEdit.isPending} onPress={() => saveEdit.mutate()} disabled={editTitle.trim().length < 5 || editDesc.trim().length < 10} />
+                </Card>
+              ) : null}
+              <Card>
+                <AppText variant="bodyStrong" style={{ marginBottom: 8 }}>
+                  Photos
+                </AppText>
+                <PhotoStrip
+                  photos={task.photos.map((p) => ({ key: p.id, uri: p.url, remoteId: p.id }))}
+                  busy={addPhoto.isPending}
+                  onAdd={() => addPhoto.mutate()}
+                  onRemove={(p) => p.remoteId && removePhoto.mutate(p.remoteId)}
+                />
+                <Row gap={10}>
+                  {task.status === 'DRAFT' ? (
+                    <Button title="Publish" icon="paper-plane-outline" variant="success" style={{ flex: 1 }} loading={publish.isPending} onPress={() => publish.mutate()} />
+                  ) : null}
+                  <Button
+                    title="Cancel request"
+                    variant="danger"
+                    style={{ flex: 1 }}
+                    loading={cancel.isPending}
+                    onPress={async () => (await confirmAction('Cancel request?', 'This cannot be undone.', 'Cancel request', true)) && cancel.mutate()}
+                  />
+                </Row>
+              </Card>
+            </>
+          ) : null}
+
+          {isOwner && task.status === 'OPEN' ? (
+            <>
+              <SectionHeader title="Need it sooner? Raise the price" />
+              <Card>
+                <Row gap={10} style={{ alignItems: 'flex-start' }}>
+                  <View style={{ flex: 1 }}>
+                    <TextField
+                      testID="bump-price-input"
+                      icon="cash-outline"
+                      value={newPrice}
+                      onChangeText={(v) => setNewPrice(v.replace(/[^0-9.]/g, ''))}
+                      keyboardType="decimal-pad"
+                      placeholder={`₹${minBump} or more`}
+                    />
+                  </View>
+                  <Button
+                    testID="bump-price-btn"
+                    title="Raise"
+                    icon="trending-up"
+                    loading={bump.isPending}
+                    disabled={!(rupeesToPaise(newPrice) > task.currentPricePaise)}
+                    onPress={() => bump.mutate()}
+                    style={{ marginTop: 1 }}
+                  />
+                </Row>
+                <AppText variant="caption" tone="muted">
+                  Prices can only go up while the request is open. Anyone who already saw the old price must refresh before accepting.
+                </AppText>
+              </Card>
+
+              <SectionHeader title="Recommended providers" />
+              {providersQ.isLoading ? (
+                <LoadingState />
+              ) : (providersQ.data?.items || []).length === 0 ? (
+                <Card>
+                  <EmptyState icon="people-outline" title="No available providers right now" message="Eligible students appear here as their schedules free up." />
+                </Card>
+              ) : (
+                (providersQ.data?.items || []).map((p) => (
+                  <Card key={p.providerId}>
+                    <Row gap={12}>
+                      <Pressable onPress={() => router.push(`/users/${p.providerId}`)}>
+                        <Avatar uri={p.avatarUrl} name={p.displayName} size={44} verified={p.verificationStatus === 'VERIFIED'} />
+                      </Pressable>
+                      <View style={{ flex: 1 }}>
+                        <AppText variant="bodyStrong">{p.displayName}</AppText>
+                        <AppText variant="caption" tone="muted" numberOfLines={1}>
+                          {p.categoryReviewCount ? `★ ${p.categoryRating.toFixed(1)} (${p.categoryReviewCount})` : 'New provider'} · {p.categoryCompletedCount} done ·{' '}
+                          {p.proximityBand}
+                        </AppText>
+                      </View>
+                      <Badge label={`${Math.round(p.matchScore * 100)}%`} tone="brand" icon="sparkles" />
+                    </Row>
+                    <Button title="Invite" variant="secondary" size="sm" icon="mail-outline" style={{ marginTop: 12 }} loading={invite.isPending && invite.variables === p.providerId} onPress={() => invite.mutate(p.providerId)} />
+                  </Card>
+                ))
+              )}
+            </>
+          ) : null}
+
+          {(historyQ.data?.items || []).length ? (
+            <>
+              <SectionHeader title="Price history" />
+              <Card>
+                {(historyQ.data?.items || []).map((ph) => (
+                  <InfoRow key={ph.id} icon="trending-up-outline" label={`v${ph.revisionNumber} · ${relativeTime(ph.createdAt)}`} value={`${inr(ph.previousPricePaise)} → ${inr(ph.newPricePaise)}`} />
+                ))}
+              </Card>
+            </>
+          ) : null}
+        </View>
+      </Screen>
+    </>
   );
 }
-
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: THEME_TOKENS.colors.background, padding: 14 },
-  center: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 20 },
-  backLink: { color: THEME_TOKENS.colors.primary, fontWeight: '700', fontSize: 13 },
-  card: { backgroundColor: '#fff', borderRadius: 12, padding: 14, marginBottom: 12, borderWidth: 1, borderColor: THEME_TOKENS.colors.border },
-  title: { fontSize: 18, fontWeight: '800', color: THEME_TOKENS.colors.textPrimary },
-  price: { fontSize: 20, fontWeight: '800', color: THEME_TOKENS.colors.primary, marginVertical: 6 },
-  desc: { fontSize: 14, color: THEME_TOKENS.colors.textSecondary, marginBottom: 8 },
-  meta: { fontSize: 12, color: THEME_TOKENS.colors.textMuted, marginBottom: 4 },
-  section: { fontSize: 14, fontWeight: '700', marginBottom: 10, color: THEME_TOKENS.colors.textPrimary },
-  row: { flexDirection: 'row', gap: 8 },
-  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
-  input: { borderWidth: 1, borderColor: THEME_TOKENS.colors.border, borderRadius: 8, padding: 10, marginBottom: 8 },
-  btn: { backgroundColor: THEME_TOKENS.colors.primary, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 8, justifyContent: 'center', alignItems: 'center' },
-  btnText: { color: '#fff', fontWeight: '700', fontSize: 12 },
-  provCard: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8, borderTopWidth: 1, borderTopColor: THEME_TOKENS.colors.border },
-  provName: { fontSize: 14, fontWeight: '700', color: THEME_TOKENS.colors.textPrimary },
-  feedback: { textAlign: 'center', color: THEME_TOKENS.colors.primaryDark, fontWeight: '600', marginBottom: 24 },
-  err: { color: THEME_TOKENS.colors.danger, marginBottom: 12 },
-});

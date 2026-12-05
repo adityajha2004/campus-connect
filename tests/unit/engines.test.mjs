@@ -11,6 +11,7 @@ import {
   scoreProviderForTask,
   scoreTaskForProvider,
   assertValidTransition,
+  STATE_MATRICES,
 } from '../../packages/config/src/engines.mjs';
 
 const DEFAULT_POLICY = {
@@ -146,4 +147,21 @@ test('State machine transition matrix enforces valid transitions only', () => {
   assert.throws(() => assertValidTransition('deposit', 'HELD_IN_SIMULATION', 'RETURNED'));
   assert.throws(() => assertValidTransition('task', 'COMPLETED', 'OPEN'));
   assert.throws(() => assertValidTransition('order', 'SETTLED', 'DISPUTED'));
+});
+
+test('JS state matrices stay in sync with the authoritative Python backend', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { fileURLToPath } = await import('node:url');
+  const pyPath = fileURLToPath(new URL('../../apps/api/app/core/state_machines.py', import.meta.url));
+  const py = readFileSync(pyPath, 'utf8');
+  for (const machine of ['order', 'deposit']) {
+    const block = py.split(`"${machine}": {`)[1].split('\n    },')[0];
+    for (const line of block.split('\n')) {
+      const m = line.match(/^\s+"([A-Z_]+)": (?:\{(.*)\}|set\(\)),?$/);
+      if (!m) continue;
+      const pyTargets = (m[2] || '').split(',').map((x) => x.trim().replace(/"/g, '')).filter(Boolean).sort();
+      const jsTargets = [...(STATE_MATRICES[machine][m[1]] || [])].sort();
+      assert.deepEqual(jsTargets, pyTargets, `${machine}.${m[1]} drifted between JS and Python`);
+    }
+  }
 });

@@ -29,13 +29,12 @@ os.environ.setdefault("RATE_LIMIT_API_PER_MIN", "1000000")
 API_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../apps/api"))
 sys.path.insert(0, API_DIR)
 
-from fastapi.testclient import TestClient  # noqa: E402
-
 from app.core.logging import RATE_LIMITER  # noqa: E402
 from app.core.security import create_jwt  # noqa: E402
 from app.database import db  # noqa: E402
 from app.database.migrations import reset_local_database  # noqa: E402
 from app.main import app  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
 
 COLLEGES = [
     ("11111111-1111-4111-8111-111111111101", 28.6139, 77.2090, "NB-LIB"),

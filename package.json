@@ -1,6 +1,6 @@
 {
   "name": "campus-connect",
-  "version": "3.0.0",
+  "version": "6.0.0",
   "private": true,
   "description": "CampusConnect — Consolidated Cross-Platform Student-to-Student Service Marketplace MVP",
   "packageManager": "pnpm@9.12.0",

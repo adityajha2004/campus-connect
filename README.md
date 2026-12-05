@@ -1,10 +1,21 @@
 # CampusConnect — Cross-Platform Student-to-Student Service Marketplace
 
-**CampusConnect** is a verified, college-oriented student-to-student service marketplace featuring requester-controlled dynamic pricing, dual-sided simulated security deposits, an immutable integer-paise double-entry ledger, 5-stage deterministic bidirectional matching, category-specific Bayesian reputation, transactional-outbox realtime event delivery, and an administrative console.
+**CampusConnect** (v6) is a verified, college-oriented student-to-student service marketplace featuring requester-controlled dynamic pricing, dual-sided simulated security deposits, an immutable integer-paise double-entry ledger, 5-stage deterministic bidirectional matching, category-specific Bayesian reputation, transactional-outbox realtime event delivery, and an administrative console.
 
 > **Simulation Notice:** All balances, payments, security deposits, and settlements are **100% simulated** (non-withdrawable, non-redeemable). No real money is moved and no payment credentials are collected.
 
 ---
+
+## What's new in v6
+
+- **Search, filters & sorting:** weighted full-text search (title, description, category, skills) with relevance ranking; multi-category, budget, service-mode and start-time filters; 8 sort orders computed in SQL; facet counts; infinite scroll.
+- **Image uploads:** profile avatars and up to 4 photos per request, validated by magic bytes and stored in Supabase Storage (or on local disk in development).
+- **Push notifications:** Expo push for bookings, messages, payments and reviews, delivered by the worker with batching, retries and dead-token pruning.
+- **Real student verification:** a 6-digit code sent to the student's college email domain, plus emailed password resets (Resend or SMTP).
+- **Redesigned mobile app:** a design system with dark mode, icons, skeleton loaders, empty and error states, optimistic chat, order timeline and guided next steps.
+- **Redesigned admin console:** sidebar layout, dark mode, transparent session refresh and college email-domain management.
+- **Deployment-ready:** non-root Docker image honouring `$PORT`, Render blueprint, Vercel config, EAS profiles, an embedded-worker mode for single-service hosting, and fail-closed production guards. See **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)**.
+- **Audit:** [docs/AUDIT_V6.md](docs/AUDIT_V6.md) lists every defect found and fixed.
 
 ## Repository Structure
 
@@ -80,13 +91,14 @@ pnpm dev:admin            # Next.js admin on :3000
 
 | Suite | Command | Tests | What it covers |
 |---|---|---|---|
-| Unit | `pnpm test:unit` | 10 | Integer-paise rounding, settlement scenarios, Bayesian reputation, matching, state machines |
-| Integration | `pnpm test:integration` | 3 | Full marketplace lifecycle, visibility scopes, admin reconciliation (against PostgreSQL) |
+| Unit | `pnpm test:unit` | 11 | Integer-paise rounding, settlement scenarios, Bayesian reputation, matching, state machines |
+| Integration | `pnpm test:integration` | 9 | Marketplace lifecycle, visibility, admin ops, plus v6: search/filters/pagination, uploads, push delivery, email verification & reset, auto-confirm, cancellation rules, input hardening |
 | Concurrency | `pnpm test:concurrency` | 4 | 25-thread atomic acceptance, price-vs-acceptance races, `FOR UPDATE SKIP LOCKED` |
 | Security | `pnpm test:security` | 2 | Refresh-token family rotation, reuse detection, secure reset, RLS privilege checks |
 | Financial | `pnpm test:financial` | 2 | Property-based transaction conservation, partial commitments, zero-deposit handling |
 | Realtime | `pnpm test:realtime` | 1 | Outbox rollback suppression, SSE ticket auth, recipient isolation, catchup replay |
 | E2E | `pnpm test:e2e` | 10 | 10-scenario two-user full demonstration workflow |
+| Benchmark | `pnpm benchmark` | — | p50/p95/p99 for feed, search, sorts, recommendations at 100 / 1k / 10k users |
 
 ---
 
@@ -99,11 +111,8 @@ pnpm dev:admin            # Next.js admin on :3000
 4. Start Expo (`pnpm dev:mobile`) and scan the QR code from **two separate devices**.
 5. Register with invite code `FOUNDERS-2026`, complete demo verification (₹5,000 simulated balance), and walk through the full marketplace flow.
 
-### Hosted Private Demonstration
-1. Provision a private PostgreSQL/Supabase project and apply `supabase/migrations/*.sql` + `supabase/seed.sql`.
-2. Deploy `apps/api/Dockerfile` over HTTPS with `SIMULATED_PAYMENTS_ONLY=true`. For production, `DEMO_MODE` and `ALLOW_SYNTHETIC_VERIFICATION` must both be `false` and all secrets must be unique, non-template values.
-3. Deploy `apps/admin` to Vercel with `NEXT_PUBLIC_API_URL=https://<your-api>/api/v1`.
-4. Build preview binaries via Expo EAS: `cd apps/mobile && eas build --profile preview --platform android`.
+### Hosted Deployment
+Follow **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)**: Supabase (database and storage), Render (API), Vercel (admin) and Expo EAS (mobile), with a go-live checklist.
 
 ---
 
@@ -112,7 +121,7 @@ pnpm dev:admin            # Next.js admin on :3000
 - **Backend:** Python 3.12 + FastAPI modular monolith (single authoritative backend in `apps/api/app/`)
 - **Database:** PostgreSQL 15 via `psycopg3` ConnectionPool — zero SQLite fallbacks
 - **Finances:** Integer paise, integer basis points (10,000 = 100%), `HALF_UP_INTEGER_PAISE` rounding
-- **Auth:** JWT access + refresh tokens with family rotation and reuse detection; bcrypt password hashing
+- **Auth:** JWT access + refresh tokens with family rotation and reuse detection; PBKDF2-SHA256 (200k iterations) password hashing; constant-time login
 - **Realtime:** Transactional outbox → PostgreSQL `LISTEN/NOTIFY` → SSE with short-lived (60s) single-use tickets
 - **Concurrency:** `FOR UPDATE SKIP LOCKED` for atomic task acceptance and outbox processing
 - **Matching:** 5-stage deterministic scoring (category, skill, proximity, availability, reputation)
