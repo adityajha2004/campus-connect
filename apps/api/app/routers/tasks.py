@@ -7,13 +7,13 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 import psycopg
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
 from app.config import settings
 from app.core.idempotency import begin_idempotency, complete_idempotency
-from app.core.security import get_current_user
+from app.core.security import format_inr, get_current_user
 from app.core.state_machines import assert_transition
 from app.database import db
 from app.services.eligibility import (
@@ -23,10 +23,10 @@ from app.services.eligibility import (
     parse_utc,
 )
 from app.services.events import emit_notification, enqueue_outbox_event
-from app.services.matching import serialize_task_row
+from app.services.matching import get_matching_feed, serialize_task_row
 from app.services.pricing import compute_policy_snapshot, increase_task_price
 
-router = APIRouter(prefix="/api/v1/tasks", tags=["tasks"])
+router = APIRouter(prefix=f"{settings.API_PREFIX}/tasks", tags=["tasks"])
 
 VALID_SERVICE_MODES = ("REMOTE", "ON_CAMPUS_SYNTHETIC", "HYBRID")
 VALID_VISIBILITY_SCOPES = ("SAME_COLLEGE", "SELECTED_COLLEGES", "CITY_WIDE", "ALL_SUPPORTED_COLLEGES")
@@ -131,24 +131,49 @@ def _validate_selected_colleges(
     return unique_ids
 
 
+def list_task_photos(conn: psycopg.Connection[Any], task_id: str) -> List[Dict[str, Any]]:
+    rows = conn.execute(
+        """
+        SELECT id, public_url, content_type, size_bytes, position, created_at
+        FROM task_attachments WHERE task_id = %s ORDER BY position, created_at
+        """,
+        (task_id,),
+    ).fetchall()
+    return [
+        {
+            "id": str(r["id"]),
+            "url": r["public_url"],
+            "contentType": r["content_type"],
+            "sizeBytes": int(r["size_bytes"]),
+            "createdAt": r["created_at"].isoformat(),
+        }
+        for r in rows
+    ]
+
+
 def _hydrate_task(conn: psycopg.Connection[Any], task_row: Dict[str, Any]) -> Dict[str, Any]:
     tid = str(task_row["id"])
-    skills = [
-        r["skill"]
-        for r in conn.execute("SELECT skill FROM task_required_skills WHERE task_id = %s ORDER BY skill", (tid,)).fetchall()
-    ]
-    vis = [
-        str(r["college_id"])
-        for r in conn.execute("SELECT college_id FROM task_visibility WHERE task_id = %s", (tid,)).fetchall()
-    ]
-    cat = conn.execute("SELECT name FROM categories WHERE id = %s", (task_row["category_id"],)).fetchone()
-    col = conn.execute("SELECT name FROM colleges WHERE id = %s", (task_row["college_id"],)).fetchone()
-    enriched = {
-        **task_row,
-        "category_name": cat["name"] if cat else None,
-        "college_name": col["name"] if col else None,
-    }
-    return serialize_task_row(enriched, required_skills=skills, selected_college_ids=vis)
+    meta = conn.execute(
+        """
+        SELECT c.name AS category_name, c.slug AS category_slug, col.name AS college_name,
+               rp.display_name AS requester_name, rp.avatar_url AS requester_avatar_url,
+               rp.verification_status AS requester_verification_status,
+               NULLIF(rps.overall_avg_rating, 0) AS requester_rating,
+               COALESCE((SELECT array_agg(skill ORDER BY skill) FROM task_required_skills WHERE task_id = %s), '{}') AS skills,
+               COALESCE((SELECT array_agg(college_id::text) FROM task_visibility WHERE task_id = %s), '{}') AS vis
+        FROM categories c, colleges col, profiles rp
+        LEFT JOIN provider_reputation_statistics rps ON rps.provider_id = rp.id
+        WHERE c.id = %s AND col.id = %s AND rp.id = %s
+        """,
+        (tid, tid, task_row["category_id"], task_row["college_id"], task_row["requester_id"]),
+    ).fetchone()
+    enriched = {**task_row, **({k: v for k, v in meta.items() if k not in ("skills", "vis")} if meta else {})}
+    return serialize_task_row(
+        enriched,
+        required_skills=list(meta["skills"]) if meta else [],
+        selected_college_ids=list(meta["vis"]) if meta else [],
+        photos=list_task_photos(conn, tid),
+    )
 
 
 @router.post("")
@@ -241,9 +266,14 @@ def update_task(task_id: str, req: UpdateTaskReq, user: Dict[str, Any] = Depends
         new_desc = req.description.strip() if req.description is not None else task["description"]
         _validate_prohibited_content(new_title, new_desc)
 
-        new_start = parse_utc(req.preferredStartAt) if req.preferredStartAt is not None else task["preferred_start_at"]
+        try:
+            new_start = parse_utc(req.preferredStartAt) if req.preferredStartAt is not None else task["preferred_start_at"]
+            new_dead = (
+                parse_utc(req.completionDeadlineAt) if req.completionDeadlineAt is not None else task["completion_deadline_at"]
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid ISO-8601 timestamp: {exc}") from exc
         new_dur = req.estimatedDurationMinutes if req.estimatedDurationMinutes is not None else int(task["estimated_duration_minutes"])
-        new_dead = parse_utc(req.completionDeadlineAt) if req.completionDeadlineAt is not None else task["completion_deadline_at"]
         _validate_schedule(new_start, new_dur, new_dead, task["expires_at"])
 
         new_scope = req.visibilityScope or task["visibility_scope"]
@@ -358,21 +388,34 @@ def cancel_task(task_id: str, user: Dict[str, Any] = Depends(get_current_user)) 
 def list_tasks(
     categoryId: Optional[str] = None,
     mine: bool = False,
+    status: Optional[str] = None,
+    q: Optional[str] = Query(default=None, max_length=120),
+    sort: str = "recommended",
+    limit: int = Query(50, ge=1, le=100),
     user: Dict[str, Any] = Depends(get_current_user),
 ) -> Dict[str, Any]:
     with db.get_conn() as conn:
         if mine:
+            clauses = ["t.requester_id = %s"]
+            params: List[Any] = [user["id"]]
+            if status:
+                clauses.append("t.status = ANY(%s)")
+                params.append([x.strip() for x in status.split(",") if x.strip()])
+            params.append(limit)
             rows = conn.execute(
-                """
-                SELECT t.*, c.name AS category_name, col.name AS college_name
+                f"""
+                SELECT t.*, c.name AS category_name, c.slug AS category_slug, col.name AS college_name,
+                       (SELECT ta.public_url FROM task_attachments ta
+                         WHERE ta.task_id = t.id ORDER BY ta.position, ta.created_at LIMIT 1) AS cover_photo_url,
+                       (SELECT COUNT(*) FROM task_invitations ti WHERE ti.task_id = t.id) AS invitation_count
                 FROM tasks t
                 JOIN categories c ON c.id = t.category_id
                 JOIN colleges col ON col.id = t.college_id
-                WHERE t.requester_id = %s
+                WHERE {' AND '.join(clauses)}
                 ORDER BY t.created_at DESC
-                LIMIT 50
+                LIMIT %s
                 """,
-                (user["id"],),
+                params,
             ).fetchall()
             tids = [str(r["id"]) for r in rows]
             s_map: Dict[str, List[str]] = {tid: [] for tid in tids}
@@ -383,13 +426,16 @@ def list_tasks(
                 ).fetchall():
                     s_map[str(sr["task_id"])].append(sr["skill"])
             conn.commit()
-            return {"items": [serialize_task_row(r, required_skills=s_map.get(str(r["id"]), [])) for r in rows]}
+            items = []
+            for r in rows:
+                item = serialize_task_row(r, required_skills=s_map.get(str(r["id"]), []))
+                item["invitationCount"] = int(r["invitation_count"])
+                items.append(item)
+            return {"items": items}
 
-        from app.services.matching import get_matching_feed
-
-        feed = get_matching_feed(conn, user, category_id=categoryId, limit=50)
+        feed = get_matching_feed(conn, user, sort=sort, category_id=categoryId, q=q, limit=limit)
         conn.commit()
-        return {"items": feed["items"]}
+        return {"items": feed["items"], "nextCursor": feed["nextCursor"], "totalEligible": feed["totalEligible"]}
 
 
 @router.get("/{task_id}")
@@ -704,15 +750,16 @@ def accept_task(
             {"orderId": oid, "taskId": task_id},
             dedupe_key=f"acc-{oid}",
         )
-        emit_notification(
-            conn,
-            user["id"],
-            "DEPOSIT_REQUIRED",
-            "Confirm Security Deposit",
-            f"Confirm ₹{snap['depositAmountPaise'] / 100:.0f} simulated security deposit to activate booking.",
-            {"orderId": oid, "taskId": task_id},
-            dedupe_key=f"dep-req-{oid}",
-        )
+        if snap["depositAmountPaise"] > 0:
+            emit_notification(
+                conn,
+                user["id"],
+                "DEPOSIT_REQUIRED",
+                "Confirm Security Deposit",
+                f"Confirm the {format_inr(snap['depositAmountPaise'])} simulated security deposit to activate the booking.",
+                {"orderId": oid, "taskId": task_id},
+                dedupe_key=f"dep-req-{oid}",
+            )
         enqueue_outbox_event(
             conn,
             event_type="TASK_ACCEPTED",

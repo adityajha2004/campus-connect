@@ -43,49 +43,92 @@ def serialize_task_row(
     *,
     required_skills: Optional[List[str]] = None,
     selected_college_ids: Optional[List[str]] = None,
+    photos: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
+    """Public camelCase task projection shared by feeds, detail views and mutations."""
     return {
         "id": str(t["id"]),
-        "requester_id": str(t["requester_id"]),
         "requesterId": str(t["requester_id"]),
-        "category_id": str(t["category_id"]),
+        "requesterName": t.get("requester_name"),
+        "requesterAvatarUrl": t.get("requester_avatar_url"),
+        "requesterRating": round(float(t["requester_rating"]), 2) if t.get("requester_rating") is not None else None,
+        "requesterVerified": (t.get("requester_verification_status") == "VERIFIED")
+        if t.get("requester_verification_status") is not None
+        else None,
         "categoryId": str(t["category_id"]),
-        "category_name": t.get("category_name"),
         "categoryName": t.get("category_name"),
-        "college_id": str(t["college_id"]),
+        "categorySlug": t.get("category_slug"),
         "collegeId": str(t["college_id"]),
         "collegeName": t.get("college_name"),
         "title": t["title"],
         "description": t["description"],
-        "initial_price_paise": int(t["initial_price_paise"]),
         "initialPricePaise": int(t["initial_price_paise"]),
-        "current_price_paise": int(t["current_price_paise"]),
         "currentPricePaise": int(t["current_price_paise"]),
         "currency": t["currency"],
-        "price_version": int(t["price_version"]),
         "priceVersion": int(t["price_version"]),
-        "preferred_start_at": t["preferred_start_at"].isoformat(),
         "preferredStartAt": t["preferred_start_at"].isoformat(),
-        "estimated_duration_minutes": int(t["estimated_duration_minutes"]),
         "estimatedDurationMinutes": int(t["estimated_duration_minutes"]),
-        "completion_deadline_at": t["completion_deadline_at"].isoformat(),
         "completionDeadlineAt": t["completion_deadline_at"].isoformat(),
-        "expires_at": t["expires_at"].isoformat(),
         "expiresAt": t["expires_at"].isoformat(),
-        "service_mode": t["service_mode"],
         "serviceMode": t["service_mode"],
-        "visibility_scope": t["visibility_scope"],
         "visibilityScope": t["visibility_scope"],
         "selectedCollegeIds": selected_college_ids if selected_college_ids is not None else [],
         "syntheticZoneCode": t.get("synthetic_zone_code"),
         "categoryFields": t.get("category_fields") or {},
         "status": t["status"],
         "requiredSkills": required_skills if required_skills is not None else [],
-        "created_at": t["created_at"].isoformat(),
+        "photos": photos if photos is not None else [],
+        "coverPhotoUrl": t.get("cover_photo_url") or (photos[0]["url"] if photos else None),
         "createdAt": t["created_at"].isoformat(),
-        "updated_at": t["updated_at"].isoformat(),
         "updatedAt": t["updated_at"].isoformat(),
     }
+
+
+FEED_SORTS = ("recommended", "relevance", "newest", "highest_price", "lowest_price", "ending_soon", "starting_soon", "nearest")
+
+# SQL ordering for sorts that do not depend on per-viewer scoring
+_SQL_ORDER = {
+    "newest": "t.created_at DESC, t.id DESC",
+    "highest_price": "t.current_price_paise DESC, t.created_at DESC, t.id DESC",
+    "lowest_price": "t.current_price_paise ASC, t.created_at DESC, t.id DESC",
+    "ending_soon": "t.expires_at ASC, t.id ASC",
+    "starting_soon": "t.preferred_start_at ASC, t.id ASC",
+}
+
+_CANDIDATE_CAP = 500
+
+
+def _weighted(features: Dict[str, float], weights: Dict[str, float], skip: Optional[set[str]] = None) -> float:
+    """Weighted mean with proportional redistribution of any skipped features' weight."""
+    skip = skip or set()
+    total_w = sum(w for k, w in weights.items() if k not in skip)
+    if total_w <= 0:
+        return 0.0
+    return sum(weights[k] * features.get(k, 0.5) for k in weights if k not in skip) / total_w
+
+
+def _page(results: List[Dict[str, Any]], cursor: Optional[str], limit: int, id_key: str) -> tuple[List[Dict[str, Any]], Optional[str]]:
+    """Stable offset cursor with lastId verification (robust to rows disappearing between pages)."""
+    data = _decode_cursor(cursor) or {}
+    start_idx = 0
+    offset = data.get("offset")
+    last_id = data.get("lastId")
+    if isinstance(offset, int) and 0 < offset <= len(results) and results[offset - 1][id_key] == last_id:
+        start_idx = offset
+    elif last_id:
+        found = next((i for i, item in enumerate(results) if item[id_key] == last_id), None)
+        if found is not None:
+            start_idx = found + 1
+        elif isinstance(offset, int):
+            start_idx = min(max(offset, 0), len(results))
+    page_items = results[start_idx : start_idx + limit]
+    end_idx = start_idx + len(page_items)
+    next_cursor = (
+        _encode_cursor({"offset": end_idx, "lastId": page_items[-1][id_key]})
+        if page_items and end_idx < len(results)
+        else None
+    )
+    return page_items, next_cursor
 
 
 def get_matching_feed(
@@ -94,15 +137,26 @@ def get_matching_feed(
     *,
     sort: str = "recommended",
     category_id: Optional[str] = None,
+    category_ids: Optional[List[str]] = None,
     service_mode: Optional[str] = None,
     q: Optional[str] = None,
     min_price_paise: Optional[int] = None,
     max_price_paise: Optional[int] = None,
     college_id: Optional[str] = None,
+    starts_within_hours: Optional[int] = None,
     expand_scope: bool = True,
+    include_facets: bool = False,
     cursor: Optional[str] = None,
     limit: int = 20,
 ) -> Dict[str, Any]:
+    if sort not in FEED_SORTS:
+        raise HTTPException(status_code=400, detail=f"Unsupported sort '{sort}'. Expected one of {list(FEED_SORTS)}")
+    if min_price_paise is not None and max_price_paise is not None and min_price_paise > max_price_paise:
+        raise HTTPException(status_code=400, detail="minPricePaise cannot exceed maxPricePaise")
+    q_clean = (q or "").strip()[:120]
+    if sort == "relevance" and not q_clean:
+        sort = "recommended"
+
     uid = str(user["id"])
     user_college_id = str(user["college_id"])
     user_skills = {
@@ -144,9 +198,12 @@ def get_matching_feed(
         clauses.append("t.service_mode = %s")
         params.append(service_mode)
 
+    cats = [c for c in (category_ids or []) if c]
     if category_id:
-        clauses.append("t.category_id = %s::uuid")
-        params.append(category_id)
+        cats.append(category_id)
+    if cats:
+        clauses.append("t.category_id = ANY(%s::uuid[])")
+        params.append(list(dict.fromkeys(cats)))
     if college_id:
         clauses.append("t.college_id = %s::uuid")
         params.append(college_id)
@@ -156,16 +213,35 @@ def get_matching_feed(
     if max_price_paise is not None:
         clauses.append("t.current_price_paise <= %s")
         params.append(max_price_paise)
-    if q and q.strip():
-        like = f"%{q.strip()}%"
-        clauses.append("(t.title ILIKE %s OR t.description ILIKE %s)")
-        params.extend([like, like])
+    if starts_within_hours is not None:
+        clauses.append("t.preferred_start_at <= NOW() + make_interval(hours => %s)")
+        params.append(int(starts_within_hours))
+
+    rank_select = "0.0::real AS search_rank"
+    rank_params: List[Any] = []
+    if q_clean:
+        like = f"%{q_clean}%"
+        clauses.append(
+            """(
+                t.search_vector @@ websearch_to_tsquery('simple', %s)
+                OR t.title ILIKE %s
+                OR t.description ILIKE %s
+                OR c.name ILIKE %s
+                OR EXISTS (SELECT 1 FROM task_required_skills trs WHERE trs.task_id = t.id AND trs.skill ILIKE %s)
+            )"""
+        )
+        params.extend([q_clean, like, like, like, like])
+        rank_select = (
+            "(ts_rank(t.search_vector, websearch_to_tsquery('simple', %s))"
+            " + CASE WHEN t.title ILIKE %s THEN 0.5 ELSE 0 END)::real AS search_rank"
+        )
+        rank_params = [q_clean, f"%{q_clean}%"]
 
     if not expand_scope:
         clauses.append("t.college_id = %s::uuid")
         params.append(user_college_id)
 
-    # Also filter out schedule overlaps for the viewing provider (when they have active orders)
+    # Filter out schedule overlaps for the viewing provider (when they have active orders)
     active_windows = conn.execute(
         """
         SELECT scheduled_start_at, scheduled_end_at
@@ -175,17 +251,32 @@ def get_matching_feed(
         (uid, list(ACTIVE_ORDER_STATUSES)),
     ).fetchall()
 
-    # Deterministic candidate cap high enough to avoid premature truncation while keeping query bounded
+    if sort in _SQL_ORDER:
+        order_sql = _SQL_ORDER[sort]
+    elif sort == "relevance":
+        order_sql = "search_rank DESC, t.created_at DESC, t.id DESC"
+    else:
+        order_sql = "t.created_at DESC, t.id DESC"
+
     sql = f"""
-        SELECT t.*, c.name AS category_name, col.name AS college_name, col.city AS task_city
+        SELECT t.*, c.name AS category_name, c.slug AS category_slug,
+               col.name AS college_name, col.city AS task_city,
+               rp.display_name AS requester_name, rp.avatar_url AS requester_avatar_url,
+               rp.verification_status AS requester_verification_status,
+               NULLIF(rps.overall_avg_rating, 0) AS requester_rating,
+               (SELECT ta.public_url FROM task_attachments ta
+                 WHERE ta.task_id = t.id ORDER BY ta.position, ta.created_at LIMIT 1) AS cover_photo_url,
+               {rank_select}
         FROM tasks t
         JOIN categories c ON c.id = t.category_id
         JOIN colleges col ON col.id = t.college_id
+        JOIN profiles rp ON rp.id = t.requester_id
+        LEFT JOIN provider_reputation_statistics rps ON rps.provider_id = t.requester_id
         WHERE {' AND '.join(clauses)}
-        ORDER BY t.created_at DESC, t.id DESC
-        LIMIT 500
+        ORDER BY {order_sql}
+        LIMIT {_CANDIDATE_CAP}
     """
-    candidates = conn.execute(sql, params).fetchall()
+    candidates = conn.execute(sql, [*rank_params, *params]).fetchall()
     cand_ids = [str(r["id"]) for r in candidates]
 
     skills_map: Dict[str, set[str]] = {tid: set() for tid in cand_ids}
@@ -202,6 +293,7 @@ def get_matching_feed(
         ).fetchall():
             vis_map[str(row["task_id"])].append(str(row["college_id"]))
 
+    weights = settings.MATCH_REQUEST_WEIGHTS
     now_dt = datetime.now(timezone.utc)
     results: List[Dict[str, Any]] = []
     for t in candidates:
@@ -212,19 +304,19 @@ def get_matching_feed(
             continue
 
         req_skills = skills_map.get(tid, set())
-        cat_rel = 1.0 if (str(t["category_id"]) in pref_cats or not pref_cats) else 0.4
-        skill_rel = (len(user_skills & req_skills) / len(req_skills)) if req_skills else 0.5
-        avail_comp = (
-            1.0
-            if user.get("availability_status") == "AVAILABLE"
-            else (0.95 if user.get("availability_status") == "REMOTE_ONLY" and t["service_mode"] == "REMOTE" else 0.35)
-        )
-        age_hours = max(0.0, (now_dt - parse_utc(t["created_at"])).total_seconds() / 3600.0)
-        freshness = math.exp(-age_hours / 24.0)
-        price_comp = min(1.0, int(t["current_price_paise"]) / max(1, min_pref_price)) if min_pref_price else 0.5
+        avail = user.get("availability_status")
+        features = {
+            "category": 1.0 if (str(t["category_id"]) in pref_cats or not pref_cats) else 0.4,
+            "skill": (len(user_skills & req_skills) / len(req_skills)) if req_skills else 0.5,
+            "availability": 1.0
+            if avail == "AVAILABLE"
+            else (0.95 if avail == "REMOTE_ONLY" and t["service_mode"] == "REMOTE" else 0.35),
+            "freshness": math.exp(-max(0.0, (now_dt - parse_utc(t["created_at"])).total_seconds() / 3600.0) / 24.0),
+            "price": min(1.0, int(t["current_price_paise"]) / max(1, min_pref_price)) if min_pref_price else 0.5,
+            "proximity": 0.5,
+        }
 
         dist_km: Optional[float] = None
-        prox_score = 0.5
         if t["service_mode"] != "REMOTE" and user.get("synthetic_lat") is not None and t.get("synthetic_lat") is not None:
             dist_km = haversine_km(
                 float(user["synthetic_lat"]),
@@ -232,21 +324,9 @@ def get_matching_feed(
                 float(t["synthetic_lat"]),
                 float(t["synthetic_lng"]),
             )
-            prox_score = math.exp(-dist_km / settings.PROXIMITY_SCALE_KM)
+            features["proximity"] = math.exp(-dist_km / settings.PROXIMITY_SCALE_KM)
 
-        if t["service_mode"] == "REMOTE":
-            # Proportional redistribution without proximity
-            score = (0.25 * cat_rel + 0.20 * skill_rel + 0.20 * avail_comp + 0.10 * freshness + 0.10 * price_comp) / 0.85
-            dist_km = None
-        else:
-            score = (
-                0.25 * cat_rel
-                + 0.20 * skill_rel
-                + 0.20 * avail_comp
-                + 0.15 * prox_score
-                + 0.10 * freshness
-                + 0.10 * price_comp
-            )
+        score = _weighted(features, weights, skip={"proximity"} if t["service_mode"] == "REMOTE" else None)
 
         item = serialize_task_row(
             t,
@@ -254,39 +334,42 @@ def get_matching_feed(
             selected_college_ids=vis_map.get(tid, []),
         )
         item["matchScore"] = round(score, 6)
+        item["searchRank"] = round(float(t["search_rank"] or 0.0), 6) if q_clean else None
         item["distanceKm"] = round(dist_km, 3) if dist_km is not None else None
         item["discoveryTier"] = "SAME_COLLEGE" if str(t["college_id"]) == user_college_id else t["visibility_scope"]
         results.append(item)
 
-    if sort == "newest":
-        results.sort(key=lambda x: (x["created_at"], x["id"]), reverse=True)
-    elif sort == "highest_price":
-        results.sort(key=lambda x: (x["current_price_paise"], x["created_at"], x["id"]), reverse=True)
-    elif sort == "lowest_price":
-        results.sort(key=lambda x: (x["current_price_paise"], x["created_at"], x["id"]))
+    if sort == "recommended":
+        results.sort(key=lambda x: (x["matchScore"], x["createdAt"], x["id"]), reverse=True)
     elif sort == "nearest":
         results.sort(key=lambda x: (x["distanceKm"] if x["distanceKm"] is not None else 9999.0, -x["matchScore"], x["id"]))
-    else:
-        results.sort(key=lambda x: (x["matchScore"], x["created_at"], x["id"]), reverse=True)
+    # SQL-ordered sorts (and relevance) are already in final order
 
-    # Cursor-based pagination (stable deterministic slice using last seen ID/offset token)
-    cursor_data = _decode_cursor(cursor)
-    start_idx = 0
-    if cursor_data and "lastId" in cursor_data:
-        last_id = cursor_data["lastId"]
-        for idx, item in enumerate(results):
-            if item["id"] == last_id:
-                start_idx = idx + 1
-                break
+    facets: Optional[Dict[str, Any]] = None
+    if include_facets:
+        by_cat: Dict[str, Dict[str, Any]] = {}
+        for it in results:
+            entry = by_cat.setdefault(it["categoryId"], {"categoryId": it["categoryId"], "categoryName": it["categoryName"], "count": 0})
+            entry["count"] += 1
+        prices = [it["currentPricePaise"] for it in results]
+        facets = {
+            "categories": sorted(by_cat.values(), key=lambda e: (-e["count"], e["categoryName"] or "")),
+            "minPricePaise": min(prices) if prices else None,
+            "maxPricePaise": max(prices) if prices else None,
+        }
 
-    page_items = results[start_idx : start_idx + limit]
-    next_cursor = _encode_cursor({"lastId": page_items[-1]["id"]}) if (start_idx + limit) < len(results) and page_items else None
-    return {
+    page_items, next_cursor = _page(results, cursor, limit, "id")
+    response: Dict[str, Any] = {
         "sort": sort,
+        "query": q_clean or None,
         "items": page_items,
         "nextCursor": next_cursor,
         "totalEligible": len(results),
+        "truncated": len(candidates) >= _CANDIDATE_CAP,
     }
+    if facets is not None:
+        response["facets"] = facets
+    return response
 
 
 def get_recommended_providers(
@@ -337,7 +420,7 @@ def get_recommended_providers(
         scope_params.extend([task["college_id"], task_id])
 
     sql = f"""
-        SELECT p.id, p.display_name, p.verification_status, p.college_id,
+        SELECT p.id, p.display_name, p.avatar_url, p.verification_status, p.college_id,
                col.name AS college_name, col.city AS college_city,
                p.availability_status, p.synthetic_zone_code, p.synthetic_lat, p.synthetic_lng,
                p.max_concurrent_commitments,
@@ -447,28 +530,24 @@ def get_recommended_providers(
             else:
                 prox_band = "Cross-College"
 
-        if task["service_mode"] == "REMOTE":
-            match_score = (
-                0.25 * cat_rep_norm
-                + 0.20 * avail_comp
-                + 0.15 * skill_rel
-                + 0.15 * comp_rel
-                + 0.05 * resp_rel
-            ) / 0.80
-        else:
-            match_score = (
-                0.25 * cat_rep_norm
-                + 0.20 * prox_score
-                + 0.20 * avail_comp
-                + 0.15 * skill_rel
-                + 0.15 * comp_rel
-                + 0.05 * resp_rel
-            )
+        match_score = _weighted(
+            {
+                "reputation": cat_rep_norm,
+                "proximity": prox_score,
+                "availability": avail_comp,
+                "skill": skill_rel,
+                "reliability": comp_rel,
+                "response": resp_rel,
+            },
+            settings.MATCH_PROVIDER_WEIGHTS,
+            skip={"proximity"} if task["service_mode"] == "REMOTE" else None,
+        )
 
         scored.append(
             {
                 "providerId": pid,
                 "displayName": p["display_name"],
+                "avatarUrl": p["avatar_url"],
                 "verificationStatus": p["verification_status"],
                 "collegeId": str(p["college_id"]),
                 "collegeName": p["college_name"],
@@ -505,17 +584,7 @@ def get_recommended_providers(
     else:
         scored.sort(key=lambda x: (-x["matchScore"], -x["bayesianRating"], x["providerId"]))
 
-    cursor_data = _decode_cursor(cursor)
-    start_idx = 0
-    if cursor_data and "lastId" in cursor_data:
-        last_id = cursor_data["lastId"]
-        for idx, item in enumerate(scored):
-            if item["providerId"] == last_id:
-                start_idx = idx + 1
-                break
-
-    page_items = scored[start_idx : start_idx + limit]
-    next_cursor = _encode_cursor({"lastId": page_items[-1]["providerId"]}) if (start_idx + limit) < len(scored) and page_items else None
+    page_items, next_cursor = _page(scored, cursor, limit, "providerId")
     return {
         "taskId": task_id,
         "sort": sort,

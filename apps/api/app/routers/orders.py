@@ -20,9 +20,10 @@ from app.services.settlements import (
     confirm_simulated_deposit,
     confirm_simulated_payment,
     execute_settlement,
+    settlement_to_dict,
 )
 
-router = APIRouter(prefix="/api/v1", tags=["orders"])
+router = APIRouter(prefix=settings.API_PREFIX, tags=["orders"])
 
 
 class CommitReq(BaseModel):
@@ -44,40 +45,66 @@ class ConfirmOrderReq(BaseModel):
     idempotencyKey: Optional[str] = Field(default=None, max_length=128)
 
 
-def _serialize_order_summary(r: Dict[str, Any]) -> Dict[str, Any]:
-    return {
+def _iso(v: Any) -> Optional[str]:
+    return v.isoformat() if v else None
+
+
+def _serialize_order_summary(r: Dict[str, Any], viewer_id: Optional[str] = None) -> Dict[str, Any]:
+    requester_id = str(r["requester_id"])
+    provider_id = str(r["provider_id"])
+    data: Dict[str, Any] = {
         "id": str(r["id"]),
         "taskId": str(r["task_id"]),
-        "task_id": str(r["task_id"]),
-        "requesterId": str(r["requester_id"]),
-        "requester_id": str(r["requester_id"]),
-        "providerId": str(r["provider_id"]),
-        "provider_id": str(r["provider_id"]),
+        "requesterId": requester_id,
+        "providerId": provider_id,
+        "requesterName": r.get("requester_name"),
+        "providerName": r.get("provider_name"),
+        "requesterAvatarUrl": r.get("requester_avatar_url"),
+        "providerAvatarUrl": r.get("provider_avatar_url"),
         "categoryId": str(r["category_id"]),
-        "category_id": str(r["category_id"]),
+        "categoryName": r.get("category_name"),
         "status": r["status"],
         "serviceTitle": r.get("service_title"),
-        "service_title": r.get("service_title"),
         "acceptedPricePaise": int(r["accepted_price_paise"]) if r.get("accepted_price_paise") is not None else None,
-        "accepted_price_paise": int(r["accepted_price_paise"]) if r.get("accepted_price_paise") is not None else None,
         "depositAmountPaise": int(r["deposit_amount_paise"]) if r.get("deposit_amount_paise") is not None else None,
-        "deposit_amount_paise": int(r["deposit_amount_paise"]) if r.get("deposit_amount_paise") is not None else None,
         "paymentStatus": r.get("payment_status"),
-        "payment_status": r.get("payment_status"),
         "depositStatus": r.get("deposit_status"),
-        "deposit_status": r.get("deposit_status"),
         "conversationId": str(r["conversation_id"]) if r.get("conversation_id") else None,
-        "reservationExpiresAt": r["reservation_expires_at"].isoformat(),
-        "scheduledStartAt": r["scheduled_start_at"].isoformat(),
-        "scheduledEndAt": r["scheduled_end_at"].isoformat(),
-        "startedAt": r["started_at"].isoformat() if r.get("started_at") else None,
-        "completionSubmittedAt": r["completion_submitted_at"].isoformat() if r.get("completion_submitted_at") else None,
+        "hasReview": bool(r.get("has_review")),
+        "reservationExpiresAt": _iso(r["reservation_expires_at"]),
+        "scheduledStartAt": _iso(r["scheduled_start_at"]),
+        "scheduledEndAt": _iso(r["scheduled_end_at"]),
+        "startedAt": _iso(r.get("started_at")),
+        "completionSubmittedAt": _iso(r.get("completion_submitted_at")),
         "completionNotes": r.get("completion_notes"),
-        "completionReviewDeadlineAt": r["completion_review_deadline_at"].isoformat() if r.get("completion_review_deadline_at") else None,
-        "completedAt": r["completed_at"].isoformat() if r.get("completed_at") else None,
-        "settledAt": r["settled_at"].isoformat() if r.get("settled_at") else None,
-        "createdAt": r["created_at"].isoformat(),
+        "completionReviewDeadlineAt": _iso(r.get("completion_review_deadline_at")),
+        "completedAt": _iso(r.get("completed_at")),
+        "settledAt": _iso(r.get("settled_at")),
+        "cancellationReason": r.get("cancellation_reason"),
+        "createdAt": _iso(r["created_at"]),
+        "updatedAt": _iso(r.get("updated_at")),
     }
+    if viewer_id:
+        data["viewerRole"] = "REQUESTER" if viewer_id == requester_id else ("PROVIDER" if viewer_id == provider_id else "ADMIN")
+    return data
+
+
+_ORDER_SUMMARY_SELECT = """
+    SELECT o.*, s.accepted_price_paise, s.deposit_amount_paise, s.service_title,
+           p.status AS payment_status, d.status AS deposit_status, c.id AS conversation_id,
+           rq.display_name AS requester_name, rq.avatar_url AS requester_avatar_url,
+           pv.display_name AS provider_name, pv.avatar_url AS provider_avatar_url,
+           cat.name AS category_name,
+           EXISTS (SELECT 1 FROM reviews rv WHERE rv.order_id = o.id) AS has_review
+    FROM orders o
+    JOIN order_terms_snapshots s ON s.order_id = o.id
+    JOIN profiles rq ON rq.id = o.requester_id
+    JOIN profiles pv ON pv.id = o.provider_id
+    JOIN categories cat ON cat.id = o.category_id
+    LEFT JOIN payments p ON p.order_id = o.id
+    LEFT JOIN security_deposits d ON d.order_id = o.id
+    LEFT JOIN conversations c ON c.order_id = o.id
+"""
 
 
 @router.post("/orders/{order_id}/simulate-payment")
@@ -131,35 +158,33 @@ def simulate_deposit(
 @router.get("/orders")
 def list_orders(
     status: Optional[str] = None,
+    role: Optional[str] = Query(default=None, pattern="^(requester|provider)$"),
     limit: int = Query(50, ge=1, le=100),
     user: Dict[str, Any] = Depends(get_current_user),
 ) -> Dict[str, Any]:
     with db.get_conn() as conn:
-        sql = """
-            SELECT o.*, s.accepted_price_paise, s.deposit_amount_paise, s.service_title,
-                   p.status AS payment_status, d.status AS deposit_status, c.id AS conversation_id
-            FROM orders o
-            JOIN order_terms_snapshots s ON s.order_id = o.id
-            LEFT JOIN payments p ON p.order_id = o.id
-            LEFT JOIN security_deposits d ON d.order_id = o.id
-            LEFT JOIN conversations c ON c.order_id = o.id
-            WHERE (o.requester_id = %s OR o.provider_id = %s)
-        """
+        sql = _ORDER_SUMMARY_SELECT + " WHERE (o.requester_id = %s OR o.provider_id = %s)"
         params: list[Any] = [user["id"], user["id"]]
         if status:
-            sql += " AND o.status = %s"
-            params.append(status)
+            sql += " AND o.status = ANY(%s)"
+            params.append([x.strip() for x in status.split(",") if x.strip()])
+        if role == "requester":
+            sql += " AND o.requester_id = %s"
+            params.append(user["id"])
+        elif role == "provider":
+            sql += " AND o.provider_id = %s"
+            params.append(user["id"])
         sql += " ORDER BY o.created_at DESC LIMIT %s"
         params.append(limit)
         rows = conn.execute(sql, params).fetchall()
         conn.commit()
-        return {"items": [_serialize_order_summary(r) for r in rows]}
+        return {"items": [_serialize_order_summary(r, user["id"]) for r in rows]}
 
 
 @router.get("/orders/{order_id}")
 def get_order(order_id: str, user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
     with db.get_conn() as conn:
-        o = conn.execute("SELECT * FROM orders WHERE id = %s", (order_id,)).fetchone()
+        o = conn.execute(_ORDER_SUMMARY_SELECT + " WHERE o.id = %s", (order_id,)).fetchone()
         if not o:
             raise HTTPException(status_code=404, detail="Order not found")
         if str(o["requester_id"]) != user["id"] and str(o["provider_id"]) != user["id"] and user["role"] != "ADMIN":
@@ -168,7 +193,6 @@ def get_order(order_id: str, user: Dict[str, Any] = Depends(get_current_user)) -
         terms = conn.execute("SELECT * FROM order_terms_snapshots WHERE order_id = %s", (order_id,)).fetchone()
         p = conn.execute("SELECT * FROM payments WHERE order_id = %s", (order_id,)).fetchone()
         d = conn.execute("SELECT * FROM security_deposits WHERE order_id = %s", (order_id,)).fetchone()
-        conv = conn.execute("SELECT id FROM conversations WHERE order_id = %s", (order_id,)).fetchone()
         disp = conn.execute("SELECT id, status, reason, created_at FROM disputes WHERE order_id = %s", (order_id,)).fetchone()
         history = conn.execute(
             "SELECT from_status, to_status, reason, created_at FROM order_status_history WHERE order_id = %s ORDER BY created_at ASC",
@@ -176,17 +200,9 @@ def get_order(order_id: str, user: Dict[str, Any] = Depends(get_current_user)) -
         ).fetchall()
         conn.commit()
 
-        base = _serialize_order_summary(
-            {
-                **o,
-                "service_title": terms["service_title"] if terms else None,
-                "accepted_price_paise": terms["accepted_price_paise"] if terms else None,
-                "deposit_amount_paise": terms["deposit_amount_paise"] if terms else None,
-                "payment_status": p["status"] if p else None,
-                "deposit_status": d["status"] if d else None,
-                "conversation_id": conv["id"] if conv else None,
-            }
-        )
+        settlement = conn.execute("SELECT * FROM settlements WHERE order_id = %s", (order_id,)).fetchone()
+        base = _serialize_order_summary(o, user["id"])
+        base["settlement"] = settlement_to_dict(settlement) if settlement else None
         base["terms"] = (
             {
                 "acceptedPricePaise": int(terms["accepted_price_paise"]),
@@ -199,7 +215,6 @@ def get_order(order_id: str, user: Dict[str, Any] = Depends(get_current_user)) -
                 "serviceTitle": terms["service_title"],
                 "serviceDescription": terms["service_description"],
                 "completionDeadlineAt": terms["completion_deadline_at"].isoformat(),
-                "service_title": terms["service_title"],
             }
             if terms
             else None
@@ -253,7 +268,9 @@ def get_order(order_id: str, user: Dict[str, Any] = Depends(get_current_user)) -
 def start_order(order_id: str, user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
     def _tx(conn: psycopg.Connection[Any]) -> Dict[str, Any]:
         o = conn.execute("SELECT * FROM orders WHERE id = %s FOR UPDATE", (order_id,)).fetchone()
-        if not o or str(o["provider_id"]) != user["id"]:
+        if not o:
+            raise HTTPException(status_code=404, detail="Order not found")
+        if str(o["provider_id"]) != user["id"]:
             raise HTTPException(status_code=403, detail="Only assigned provider can start service")
         assert_transition("order", o["status"], "IN_PROGRESS")
         conn.execute(
@@ -263,9 +280,9 @@ def start_order(order_id: str, user: Dict[str, Any] = Depends(get_current_user))
         conn.execute(
             """
             INSERT INTO order_status_history (order_id, from_status, to_status, actor_id, reason)
-            VALUES (%s, 'CONFIRMED', 'IN_PROGRESS', %s, 'Provider started service')
+            VALUES (%s, %s, 'IN_PROGRESS', %s, 'Provider started service')
             """,
-            (order_id, user["id"]),
+            (order_id, o["status"], user["id"]),
         )
         emit_notification(
             conn,
@@ -297,7 +314,9 @@ def submit_completion(
 ) -> Dict[str, Any]:
     def _tx(conn: psycopg.Connection[Any]) -> Dict[str, Any]:
         o = conn.execute("SELECT * FROM orders WHERE id = %s FOR UPDATE", (order_id,)).fetchone()
-        if not o or str(o["provider_id"]) != user["id"]:
+        if not o:
+            raise HTTPException(status_code=404, detail="Order not found")
+        if str(o["provider_id"]) != user["id"]:
             raise HTTPException(status_code=403, detail="Only assigned provider can submit completion")
         assert_transition("order", o["status"], "COMPLETION_SUBMITTED")
 
@@ -373,9 +392,7 @@ def confirm_completion(
         if o["status"] == "SETTLED":
             s = conn.execute("SELECT * FROM settlements WHERE order_id = %s", (order_id,)).fetchone()
             assert s is not None
-            from app.services.settlements import _row_to_settlement_dict
-
-            resp = {"orderId": order_id, "status": "SETTLED", "settlement": _row_to_settlement_dict(s), "idempotentReplay": True}
+            resp = {"orderId": order_id, "status": "SETTLED", "settlement": settlement_to_dict(s), "idempotentReplay": True}
             if guard:
                 complete_idempotency(conn, guard, resp, 200)
             return resp

@@ -23,13 +23,15 @@ from app.core.security import (
     hash_password,
     hash_token,
     verify_password,
+    verify_password_constant_time,
 )
 from app.database import db
 from app.services.audit import record_audit_log
+from app.services.email import send_password_reset_email
 from app.services.ledger import ensure_account, post_double_entry
 
 logger = logging.getLogger("campusconnect.auth")
-router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
+router = APIRouter(prefix=f"{settings.API_PREFIX}/auth", tags=["auth"])
 
 # Optional isolated test-delivery callback (never exposed in HTTP responses)
 _RESET_DELIVERY_HOOK: Optional[Callable[[str, str], None]] = None
@@ -111,133 +113,147 @@ def _issue_session_tokens(
     return {"accessToken": access_token, "refreshToken": refresh_token}
 
 
+def _consume_invitation(conn: psycopg.Connection[Any], invite_code: Optional[str]) -> None:
+    """Atomically validate and consume an invitation (required in demo mode and all hosted envs)."""
+    if not (settings.DEMO_MODE or settings.IS_HOSTED_OR_PROD):
+        return
+    if not invite_code or not invite_code.strip():
+        raise HTTPException(
+            status_code=403,
+            detail="An authorized invitation code is required to register",
+        )
+    code = invite_code.strip()
+    inv = conn.execute("SELECT * FROM demo_invitations WHERE code = %s FOR UPDATE", (code,)).fetchone()
+    if not inv or not inv["is_active"]:
+        raise HTTPException(status_code=403, detail="Invalid or inactive invitation code")
+    if inv["expires_at"] <= datetime.now(timezone.utc):
+        raise HTTPException(status_code=403, detail="Invitation code has expired")
+    if int(inv["used_count"]) >= int(inv["max_uses"]):
+        raise HTTPException(status_code=403, detail="Invitation code has already been exhausted")
+    conn.execute("UPDATE demo_invitations SET used_count = used_count + 1 WHERE code = %s", (code,))
+
+
+def _create_student_profile(
+    conn: psycopg.Connection[Any],
+    *,
+    uid: str,
+    email: str,
+    password_hash: Optional[str],
+    auth_provider: str,
+    email_verified: bool,
+    display_name: str,
+    college_id: str,
+    department: Optional[str],
+    graduation_year: Optional[int],
+    skills: List[str],
+    category_ids: List[str],
+) -> None:
+    """Single authoritative student bootstrap shared by local and Supabase registration."""
+    college = conn.execute("SELECT * FROM colleges WHERE id = %s AND is_active = TRUE", (college_id,)).fetchone()
+    if not college:
+        raise HTTPException(status_code=400, detail="Invalid or inactive collegeId")
+    zones = college["synthetic_zones"] or []
+    z0 = zones[0] if zones else {"code": None, "lat": None, "lng": None}
+
+    try:
+        conn.execute(
+            """
+            INSERT INTO profiles
+              (id, email, password_hash, auth_provider, email_verified, display_name, college_id,
+               department, graduation_year, role, verification_status, availability_status,
+               synthetic_zone_code, synthetic_lat, synthetic_lng, token_version)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'STUDENT', 'UNVERIFIED', 'AVAILABLE', %s, %s, %s, 1)
+            """,
+            (
+                uid,
+                email,
+                password_hash,
+                auth_provider,
+                email_verified,
+                display_name.strip(),
+                college_id,
+                department,
+                graduation_year,
+                z0.get("code"),
+                z0.get("lat"),
+                z0.get("lng"),
+            ),
+        )
+    except UniqueViolation as exc:
+        raise HTTPException(status_code=409, detail="Email already registered") from exc
+
+    for skill in list(dict.fromkeys(s.strip().lower() for s in skills if s and s.strip()))[:15]:
+        conn.execute(
+            "INSERT INTO user_skills (user_id, skill) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+            (uid, skill[:40]),
+        )
+
+    valid_cats: List[str] = []
+    if category_ids:
+        rows = conn.execute(
+            "SELECT id FROM categories WHERE id = ANY(%s::uuid[]) AND is_active = TRUE",
+            (category_ids,),
+        ).fetchall()
+        valid_cats = [str(r["id"]) for r in rows]
+
+    conn.execute(
+        "INSERT INTO user_preferences (user_id, preferred_category_ids) VALUES (%s, %s::uuid[]) ON CONFLICT (user_id) DO NOTHING",
+        (uid, valid_cats),
+    )
+    conn.execute("INSERT INTO notification_preferences (user_id) VALUES (%s) ON CONFLICT DO NOTHING", (uid,))
+    conn.execute("INSERT INTO provider_reputation_statistics (provider_id) VALUES (%s) ON CONFLICT DO NOTHING", (uid,))
+
+    faucet_id = ensure_account(conn, "PLATFORM:DEMO_FAUCET", "DEMO_FAUCET")
+    user_acct_id = ensure_account(conn, f"USER:{uid}:AVAILABLE", "USER_AVAILABLE", owner_user_id=uid)
+    post_double_entry(
+        conn,
+        tx_type="DEMO_INITIAL_CREDIT",
+        description="Initial synthetic demonstration credit",
+        entries=[
+            {"account_id": faucet_id, "entry_type": "DEBIT", "amount_paise": settings.INITIAL_DEMO_CREDIT_PAISE},
+            {"account_id": user_acct_id, "entry_type": "CREDIT", "amount_paise": settings.INITIAL_DEMO_CREDIT_PAISE},
+        ],
+        idempotency_key=f"demo-credit-{uid}",
+    )
+    record_audit_log(
+        conn,
+        actor_id=uid,
+        action="USER_REGISTERED",
+        entity_type="PROFILE",
+        entity_id=uid,
+        metadata={"collegeId": college_id, "authProvider": auth_provider},
+    )
+
+
 @router.post("/register")
 def register(req: RegisterReq) -> Dict[str, Any]:
     uid = str(uuid.uuid4())
     email_norm = req.email.lower().strip()
-    if "@" not in email_norm or "." not in email_norm.split("@")[-1]:
+    if "@" not in email_norm or "." not in email_norm.split("@")[-1] or " " in email_norm:
         raise HTTPException(status_code=400, detail="Valid email address required")
 
     def _tx(conn: psycopg.Connection[Any]) -> Dict[str, Any]:
-        # P0: Mandatory invitation enforcement in DEMO_MODE and all hosted environments
-        if settings.DEMO_MODE or settings.IS_HOSTED_OR_PROD:
-            if not req.inviteCode or not req.inviteCode.strip():
-                raise HTTPException(
-                    status_code=403,
-                    detail="An authorized invitation code is required to register in demonstration mode",
-                )
-            code = req.inviteCode.strip()
-            inv = conn.execute(
-                "SELECT * FROM demo_invitations WHERE code = %s FOR UPDATE",
-                (code,),
-            ).fetchone()
-            if not inv or not inv["is_active"]:
-                raise HTTPException(status_code=403, detail="Invalid or inactive invitation code")
-            if inv["expires_at"] <= datetime.now(timezone.utc):
-                raise HTTPException(status_code=403, detail="Invitation code has expired")
-            if int(inv["used_count"]) >= int(inv["max_uses"]):
-                raise HTTPException(status_code=403, detail="Invitation code has already been exhausted")
-            conn.execute(
-                "UPDATE demo_invitations SET used_count = used_count + 1 WHERE code = %s",
-                (code,),
-            )
-
-        college = conn.execute(
-            "SELECT * FROM colleges WHERE id = %s AND is_active = TRUE",
-            (req.collegeId,),
-        ).fetchone()
-        if not college:
-            raise HTTPException(status_code=400, detail="Invalid or inactive collegeId")
-
-        zones = college["synthetic_zones"] or []
-        z0 = zones[0] if zones else {"code": None, "lat": None, "lng": None}
-
-        try:
-            conn.execute(
-                """
-                INSERT INTO profiles
-                  (id, email, password_hash, auth_provider, email_verified, display_name, college_id,
-                   department, graduation_year, role, verification_status, availability_status,
-                   synthetic_zone_code, synthetic_lat, synthetic_lng, token_version)
-                VALUES (%s, %s, %s, 'LOCAL', %s, %s, %s, %s, %s, 'STUDENT', 'UNVERIFIED', 'AVAILABLE', %s, %s, %s, 1)
-                """,
-                (
-                    uid,
-                    email_norm,
-                    hash_password(req.password),
-                    bool(settings.DEMO_MODE),
-                    req.displayName.strip(),
-                    req.collegeId,
-                    req.department,
-                    req.graduationYear,
-                    z0.get("code"),
-                    z0.get("lat"),
-                    z0.get("lng"),
-                ),
-            )
-        except UniqueViolation as exc:
-            raise HTTPException(status_code=409, detail="Email already registered") from exc
-
-        for s in req.skills[:15]:
-            clean = s.strip().lower()
-            if clean:
-                conn.execute(
-                    "INSERT INTO user_skills (user_id, skill) VALUES (%s, %s) ON CONFLICT DO NOTHING",
-                    (uid, clean[:40]),
-                )
-
-        valid_cats: List[str] = []
-        if req.categoryIds:
-            rows = conn.execute(
-                "SELECT id FROM categories WHERE id = ANY(%s::uuid[]) AND is_active = TRUE",
-                (req.categoryIds,),
-            ).fetchall()
-            valid_cats = [str(r["id"]) for r in rows]
-
-        conn.execute(
-            """
-            INSERT INTO user_preferences (user_id, preferred_category_ids)
-            VALUES (%s, %s::uuid[])
-            ON CONFLICT (user_id) DO NOTHING
-            """,
-            (uid, valid_cats),
-        )
-        conn.execute(
-            "INSERT INTO notification_preferences (user_id) VALUES (%s) ON CONFLICT DO NOTHING",
-            (uid,),
-        )
-        conn.execute(
-            "INSERT INTO provider_reputation_statistics (provider_id) VALUES (%s) ON CONFLICT DO NOTHING",
-            (uid,),
-        )
-
-        faucet_id = ensure_account(conn, "PLATFORM:DEMO_FAUCET", "DEMO_FAUCET")
-        user_acct_id = ensure_account(conn, f"USER:{uid}:AVAILABLE", "USER_AVAILABLE", owner_user_id=uid)
-        post_double_entry(
+        _consume_invitation(conn, req.inviteCode)
+        _create_student_profile(
             conn,
-            tx_type="DEMO_INITIAL_CREDIT",
-            description="Initial synthetic demonstration credit",
-            entries=[
-                {"account_id": faucet_id, "entry_type": "DEBIT", "amount_paise": settings.INITIAL_DEMO_CREDIT_PAISE},
-                {"account_id": user_acct_id, "entry_type": "CREDIT", "amount_paise": settings.INITIAL_DEMO_CREDIT_PAISE},
-            ],
-            idempotency_key=f"demo-credit-{uid}",
+            uid=uid,
+            email=email_norm,
+            password_hash=hash_password(req.password),
+            auth_provider="LOCAL",
+            email_verified=bool(settings.DEMO_MODE),
+            display_name=req.displayName,
+            college_id=req.collegeId,
+            department=req.department,
+            graduation_year=req.graduationYear,
+            skills=req.skills,
+            category_ids=req.categoryIds,
         )
-
         tokens = _issue_session_tokens(
             conn,
             user_id=uid,
             email=email_norm,
             role="STUDENT",
             token_version=1,
-        )
-        record_audit_log(
-            conn,
-            actor_id=uid,
-            action="USER_REGISTERED",
-            entity_type="PROFILE",
-            entity_id=uid,
-            metadata={"collegeId": req.collegeId},
         )
         return {
             "userId": uid,
@@ -258,7 +274,7 @@ def login(req: LoginReq) -> Dict[str, Any]:
 
     def _tx(conn: psycopg.Connection[Any]) -> Dict[str, Any]:
         user = conn.execute("SELECT * FROM profiles WHERE email = %s", (email_norm,)).fetchone()
-        if not user or not verify_password(req.password, user.get("password_hash")):
+        if not verify_password_constant_time(req.password, user.get("password_hash") if user else None) or not user:
             raise HTTPException(status_code=401, detail="Invalid email or password")
         if not user["is_active"]:
             raise HTTPException(status_code=403, detail="Account has been disabled")
@@ -465,8 +481,11 @@ def request_password_reset(req: PasswordResetRequestReq) -> Dict[str, Any]:
         return raw_tok
 
     raw_tok = db.run_in_transaction(_tx)
-    if raw_tok and _RESET_DELIVERY_HOOK is not None:
-        _RESET_DELIVERY_HOOK(email_norm, raw_tok)
+    if raw_tok:
+        if _RESET_DELIVERY_HOOK is not None:
+            _RESET_DELIVERY_HOOK(email_norm, raw_tok)
+        else:
+            send_password_reset_email(email_norm, raw_tok)
 
     return {
         "accepted": True,
@@ -550,64 +569,20 @@ def supabase_profile_bootstrap(
                 "alreadyInitialized": True,
                 "verificationStatus": existing["verification_status"],
             }
-
-        if settings.DEMO_MODE or settings.IS_HOSTED_OR_PROD:
-            if not req.inviteCode or not req.inviteCode.strip():
-                raise HTTPException(status_code=403, detail="Authorized invitation code required")
-            code = req.inviteCode.strip()
-            inv = conn.execute("SELECT * FROM demo_invitations WHERE code = %s FOR UPDATE", (code,)).fetchone()
-            if not inv or not inv["is_active"] or inv["expires_at"] <= datetime.now(timezone.utc) or int(inv["used_count"]) >= int(inv["max_uses"]):
-                raise HTTPException(status_code=403, detail="Invalid, expired, or exhausted invitation code")
-            conn.execute("UPDATE demo_invitations SET used_count = used_count + 1 WHERE code = %s", (code,))
-
-        college = conn.execute("SELECT * FROM colleges WHERE id = %s AND is_active = TRUE", (req.collegeId,)).fetchone()
-        if not college:
-            raise HTTPException(status_code=400, detail="Invalid or inactive collegeId")
-        zones = college["synthetic_zones"] or []
-        z0 = zones[0] if zones else {"code": None, "lat": None, "lng": None}
-
-        conn.execute(
-            """
-            INSERT INTO profiles
-              (id, email, password_hash, auth_provider, email_verified, display_name, college_id,
-               department, graduation_year, role, verification_status, availability_status,
-               synthetic_zone_code, synthetic_lat, synthetic_lng, token_version)
-            VALUES (%s, %s, NULL, 'SUPABASE', TRUE, %s, %s, %s, %s, 'STUDENT', 'UNVERIFIED', 'AVAILABLE', %s, %s, %s, 1)
-            """,
-            (
-                uid,
-                email_norm,
-                req.displayName.strip(),
-                req.collegeId,
-                req.department,
-                req.graduationYear,
-                z0.get("code"),
-                z0.get("lat"),
-                z0.get("lng"),
-            ),
-        )
-        for s in req.skills[:15]:
-            clean = s.strip().lower()
-            if clean:
-                conn.execute(
-                    "INSERT INTO user_skills (user_id, skill) VALUES (%s, %s) ON CONFLICT DO NOTHING",
-                    (uid, clean[:40]),
-                )
-        conn.execute("INSERT INTO user_preferences (user_id) VALUES (%s) ON CONFLICT DO NOTHING", (uid,))
-        conn.execute("INSERT INTO notification_preferences (user_id) VALUES (%s) ON CONFLICT DO NOTHING", (uid,))
-        conn.execute("INSERT INTO provider_reputation_statistics (provider_id) VALUES (%s) ON CONFLICT DO NOTHING", (uid,))
-
-        faucet_id = ensure_account(conn, "PLATFORM:DEMO_FAUCET", "DEMO_FAUCET")
-        user_acct_id = ensure_account(conn, f"USER:{uid}:AVAILABLE", "USER_AVAILABLE", owner_user_id=uid)
-        post_double_entry(
+        _consume_invitation(conn, req.inviteCode)
+        _create_student_profile(
             conn,
-            tx_type="DEMO_INITIAL_CREDIT",
-            description="Initial synthetic demonstration credit",
-            entries=[
-                {"account_id": faucet_id, "entry_type": "DEBIT", "amount_paise": settings.INITIAL_DEMO_CREDIT_PAISE},
-                {"account_id": user_acct_id, "entry_type": "CREDIT", "amount_paise": settings.INITIAL_DEMO_CREDIT_PAISE},
-            ],
-            idempotency_key=f"demo-credit-{uid}",
+            uid=uid,
+            email=email_norm,
+            password_hash=None,
+            auth_provider="SUPABASE",
+            email_verified=True,
+            display_name=req.displayName,
+            college_id=req.collegeId,
+            department=req.department,
+            graduation_year=req.graduationYear,
+            skills=req.skills,
+            category_ids=req.categoryIds,
         )
         return {"userId": uid, "alreadyInitialized": False, "verificationStatus": "UNVERIFIED"}
 

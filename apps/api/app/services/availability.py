@@ -77,6 +77,8 @@ def update_user_availability(
         )
 
     if windows is not None:
+        if len(windows) > 50:
+            raise HTTPException(status_code=400, detail="At most 50 availability windows are allowed")
         parsed_windows: List[tuple[datetime, datetime, bool]] = []
         for w in windows:
             try:

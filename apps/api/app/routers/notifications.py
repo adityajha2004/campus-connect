@@ -8,17 +8,24 @@ from typing import Any, Dict, List, Optional
 import psycopg
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from app.core.security import create_jwt, get_current_user, resolve_user_from_token
+from app.config import settings
+from app.core.security import create_jwt, get_current_user, get_current_user_allow_restricted, resolve_user_from_token
 from app.database import db
 from app.services.events import (
     fetch_missed_events_for_user,
     register_sse_queue,
     unregister_sse_queue,
 )
+from app.services.push import is_valid_expo_token
 
-router = APIRouter(prefix="/api/v1", tags=["notifications-realtime"])
+router = APIRouter(prefix=settings.API_PREFIX, tags=["notifications-realtime"])
+
+
+class PushTokenReq(BaseModel):
+    token: str = Field(min_length=10, max_length=256)
+    platform: str = Field(default="unknown", pattern="^(ios|android|web|unknown)$")
 
 
 class NotificationPrefsReq(BaseModel):
@@ -139,6 +146,39 @@ def update_notification_preferences(
             "pushEnabled": bool(row["push_enabled"]),
             "mutedEventTypes": list(row["muted_event_types"] or []),
         }
+
+    return db.run_in_transaction(_tx)
+
+
+@router.post("/notifications/push-tokens")
+def register_push_token(req: PushTokenReq, user: Dict[str, Any] = Depends(get_current_user_allow_restricted)) -> Dict[str, Any]:
+    """Register (or re-assign) an Expo push token to the signed-in user's device."""
+    token = req.token.strip()
+    if not is_valid_expo_token(token):
+        raise HTTPException(status_code=400, detail="Invalid Expo push token")
+
+    def _tx(conn: psycopg.Connection[Any]) -> Dict[str, Any]:
+        conn.execute(
+            """
+            INSERT INTO push_tokens (token, user_id, platform)
+            VALUES (%s, %s, %s)
+            ON CONFLICT (token) DO UPDATE SET
+              user_id = EXCLUDED.user_id,
+              platform = EXCLUDED.platform,
+              last_seen_at = NOW()
+            """,
+            (token, user["id"], req.platform),
+        )
+        return {"registered": True, "platform": req.platform}
+
+    return db.run_in_transaction(_tx)
+
+
+@router.delete("/notifications/push-tokens")
+def unregister_push_token(req: PushTokenReq, user: Dict[str, Any] = Depends(get_current_user_allow_restricted)) -> Dict[str, Any]:
+    def _tx(conn: psycopg.Connection[Any]) -> Dict[str, Any]:
+        cur = conn.execute("DELETE FROM push_tokens WHERE token = %s AND user_id = %s", (req.token.strip(), user["id"]))
+        return {"unregistered": cur.rowcount > 0}
 
     return db.run_in_transaction(_tx)
 

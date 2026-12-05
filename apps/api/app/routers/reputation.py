@@ -8,12 +8,13 @@ from fastapi import APIRouter, Depends, HTTPException
 from psycopg.errors import UniqueViolation
 from pydantic import BaseModel, Field
 
+from app.config import settings
 from app.core.security import get_current_user
 from app.database import db
 from app.services.events import emit_notification
 from app.services.reputation import update_reputation_stats
 
-router = APIRouter(prefix="/api/v1", tags=["reputation"])
+router = APIRouter(prefix=settings.API_PREFIX, tags=["reputation"])
 
 
 class ReviewReq(BaseModel):

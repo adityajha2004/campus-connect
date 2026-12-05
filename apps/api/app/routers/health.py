@@ -4,11 +4,12 @@ from __future__ import annotations
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
+from app import __version__
 from app.config import settings
 from app.core.security import iso_now
 from app.database import db
 
-router = APIRouter(prefix="/api/v1", tags=["health"])
+router = APIRouter(prefix=settings.API_PREFIX, tags=["health"])
 
 
 @router.get("/health")
@@ -16,7 +17,8 @@ def health() -> dict:
     return {
         "status": "ok",
         "service": "campus-connect-api",
-        "version": "4.0.0",
+        "version": __version__,
+        "env": settings.APP_ENV,
         "engine": db.get_backend_engine_name(),
         "demoMode": settings.DEMO_MODE,
         "simulatedPaymentsOnly": settings.SIMULATED_PAYMENTS_ONLY,
@@ -51,7 +53,7 @@ def health_ready():
             content={
                 "status": "unavailable",
                 "database": "postgresql-unavailable",
-                "detail": str(exc),
+                "detail": str(exc) if settings.IS_DEV_OR_TEST else "Database unreachable",
                 "timestamp": iso_now(),
             },
         )

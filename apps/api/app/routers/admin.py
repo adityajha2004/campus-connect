@@ -11,6 +11,7 @@ from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
+from app.config import settings
 from app.core.idempotency import begin_idempotency, complete_idempotency
 from app.core.security import require_admin
 from app.core.state_machines import assert_transition
@@ -23,7 +24,7 @@ from app.services.settlements import execute_settlement
 from app.workers.expiry import expire_overdue_reservations_and_tasks
 from app.workers.outbox import process_outbox_cycle
 
-router = APIRouter(prefix="/api/v1/admin", tags=["admin"])
+router = APIRouter(prefix=f"{settings.API_PREFIX}/admin", tags=["admin"])
 
 
 class CreateInvitationReq(BaseModel):
@@ -338,6 +339,8 @@ def admin_update_user_status(
 ) -> Dict[str, Any]:
     if not (req.reason and req.reason.strip()):
         raise HTTPException(status_code=400, detail="Reason is required for account status changes")
+    if user_id == admin["id"] and (req.isActive is False or req.marketplaceRestricted is True):
+        raise HTTPException(status_code=400, detail="Administrators cannot disable or restrict their own account")
 
     def _tx(conn: psycopg.Connection[Any]) -> Dict[str, Any]:
         cur = conn.execute(

@@ -21,7 +21,8 @@ STATE_MACHINES: Dict[str, Dict[str, Set[str]]] = {
         # A fully committed booking may be mutually cancelled before service starts;
         # settlement transitions it directly to REFUNDED.
         "CONFIRMED": {"IN_PROGRESS", "CANCELLED", "DISPUTED", "REFUNDED"},
-        "IN_PROGRESS": {"COMPLETION_SUBMITTED", "DISPUTED", "CANCELLED"},
+        # Provider withdrawal (confirmed default) or admin cancellation settles directly to REFUNDED.
+        "IN_PROGRESS": {"COMPLETION_SUBMITTED", "DISPUTED", "CANCELLED", "REFUNDED"},
         "COMPLETION_SUBMITTED": {"COMPLETED", "DISPUTED", "SETTLED"},
         "DISPUTED": {"SETTLEMENT_PENDING", "REFUNDED", "COMPLETED", "SETTLED"},
         "COMPLETED": {"SETTLEMENT_PENDING", "SETTLED"},

@@ -1,91 +1,138 @@
 {
+  "engine": "postgresql",
+  "generatedAt": "2026-12-05T15:23:23Z",
   "100_users": {
+    "tasks": 50,
     "marketplace_feed": {
-      "median_ms": 5.29,
-      "p95_ms": 6.06,
-      "p99_ms": 11.03,
-      "rps": 177.3,
+      "median_ms": 10.33,
+      "p95_ms": 14.81,
+      "p99_ms": 17.36,
+      "rps": 91.6,
+      "error_rate": 0.0
+    },
+    "feed_search_fts": {
+      "median_ms": 9.84,
+      "p95_ms": 12.48,
+      "p99_ms": 13.19,
+      "rps": 96.9,
+      "error_rate": 0.0
+    },
+    "feed_price_sort": {
+      "median_ms": 9.69,
+      "p95_ms": 12.6,
+      "p99_ms": 12.81,
+      "rps": 97.5,
       "error_rate": 0.0
     },
     "provider_recommendations": {
-      "median_ms": 5.46,
-      "p95_ms": 5.99,
-      "p99_ms": 6.38,
-      "rps": 180.1,
+      "median_ms": 9.34,
+      "p95_ms": 10.39,
+      "p99_ms": 11.46,
+      "rps": 109.4,
       "error_rate": 0.0
     },
     "category_reputation_lookup": {
-      "median_ms": 3.64,
-      "p95_ms": 3.92,
-      "p99_ms": 3.96,
-      "rps": 272.5,
+      "median_ms": 5.17,
+      "p95_ms": 5.87,
+      "p99_ms": 7.18,
+      "rps": 187.0,
       "error_rate": 0.0
     },
     "task_details": {
-      "median_ms": 3.73,
-      "p95_ms": 4.14,
-      "p99_ms": 4.19,
-      "rps": 265.7,
+      "median_ms": 5.53,
+      "p95_ms": 6.45,
+      "p99_ms": 6.82,
+      "rps": 180.0,
       "error_rate": 0.0
     }
   },
   "1000_users": {
+    "tasks": 500,
     "marketplace_feed": {
-      "median_ms": 7.56,
-      "p95_ms": 8.51,
-      "p99_ms": 10.79,
-      "rps": 129.1,
+      "median_ms": 21.04,
+      "p95_ms": 22.56,
+      "p99_ms": 24.5,
+      "rps": 48.6,
+      "error_rate": 0.0
+    },
+    "feed_search_fts": {
+      "median_ms": 12.21,
+      "p95_ms": 15.34,
+      "p99_ms": 17.11,
+      "rps": 79.5,
+      "error_rate": 0.0
+    },
+    "feed_price_sort": {
+      "median_ms": 20.71,
+      "p95_ms": 25.33,
+      "p99_ms": 45.71,
+      "rps": 46.7,
       "error_rate": 0.0
     },
     "provider_recommendations": {
-      "median_ms": 9.14,
-      "p95_ms": 10.22,
-      "p99_ms": 10.31,
-      "rps": 109.8,
+      "median_ms": 16.46,
+      "p95_ms": 18.82,
+      "p99_ms": 18.93,
+      "rps": 59.9,
       "error_rate": 0.0
     },
     "category_reputation_lookup": {
-      "median_ms": 4.35,
-      "p95_ms": 5.1,
-      "p99_ms": 5.45,
-      "rps": 223.9,
+      "median_ms": 5.56,
+      "p95_ms": 7.06,
+      "p99_ms": 10.0,
+      "rps": 170.7,
       "error_rate": 0.0
     },
     "task_details": {
-      "median_ms": 4.33,
-      "p95_ms": 5.2,
-      "p99_ms": 5.72,
-      "rps": 225.0,
+      "median_ms": 6.31,
+      "p95_ms": 7.74,
+      "p99_ms": 8.4,
+      "rps": 158.4,
       "error_rate": 0.0
     }
   },
   "10000_users": {
+    "tasks": 5000,
     "marketplace_feed": {
-      "median_ms": 8.86,
-      "p95_ms": 9.76,
-      "p99_ms": 11.64,
-      "rps": 111.1,
+      "median_ms": 39.05,
+      "p95_ms": 47.8,
+      "p99_ms": 48.77,
+      "rps": 25.6,
+      "error_rate": 0.0
+    },
+    "feed_search_fts": {
+      "median_ms": 40.49,
+      "p95_ms": 48.64,
+      "p99_ms": 74.25,
+      "rps": 23.8,
+      "error_rate": 0.0
+    },
+    "feed_price_sort": {
+      "median_ms": 41.74,
+      "p95_ms": 52.53,
+      "p99_ms": 53.98,
+      "rps": 23.0,
       "error_rate": 0.0
     },
     "provider_recommendations": {
-      "median_ms": 22.71,
-      "p95_ms": 28.73,
-      "p99_ms": 38.23,
-      "rps": 42.4,
+      "median_ms": 29.16,
+      "p95_ms": 36.95,
+      "p99_ms": 73.04,
+      "rps": 30.7,
       "error_rate": 0.0
     },
     "category_reputation_lookup": {
-      "median_ms": 4.44,
-      "p95_ms": 5.24,
-      "p99_ms": 5.35,
-      "rps": 217.3,
+      "median_ms": 5.26,
+      "p95_ms": 6.32,
+      "p99_ms": 6.45,
+      "rps": 184.4,
       "error_rate": 0.0
     },
     "task_details": {
-      "median_ms": 4.92,
-      "p95_ms": 6.06,
-      "p99_ms": 6.13,
-      "rps": 197.2,
+      "median_ms": 5.97,
+      "p95_ms": 7.49,
+      "p99_ms": 9.96,
+      "rps": 162.0,
       "error_rate": 0.0
     }
   }

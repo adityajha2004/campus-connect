@@ -8,11 +8,12 @@ import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from app.config import settings
 from app.core.security import get_current_user
 from app.database import db
 from app.services.events import emit_notification, enqueue_outbox_event
 
-router = APIRouter(prefix="/api/v1/conversations", tags=["messaging"])
+router = APIRouter(prefix=f"{settings.API_PREFIX}/conversations", tags=["messaging"])
 
 
 class MessageReq(BaseModel):
@@ -30,16 +31,10 @@ def list_conversations(user: Dict[str, Any] = Depends(get_current_user)) -> Dict
                    cm.last_read_at,
                    other_p.id AS other_user_id,
                    other_p.display_name AS other_user_name,
-                   (
-                     SELECT m.body FROM messages m
-                     WHERE m.conversation_id = c.id
-                     ORDER BY m.created_at DESC LIMIT 1
-                   ) AS last_message_body,
-                   (
-                     SELECT m.created_at FROM messages m
-                     WHERE m.conversation_id = c.id
-                     ORDER BY m.created_at DESC LIMIT 1
-                   ) AS last_message_at,
+                   other_p.avatar_url AS other_user_avatar_url,
+                   lm.body AS last_message_body,
+                   lm.created_at AS last_message_at,
+                   lm.sender_id AS last_message_sender_id,
                    (
                      SELECT COUNT(*) FROM messages m
                      WHERE m.conversation_id = c.id
@@ -51,7 +46,12 @@ def list_conversations(user: Dict[str, Any] = Depends(get_current_user)) -> Dict
             JOIN orders o ON o.id = c.order_id
             JOIN order_terms_snapshots s ON s.order_id = o.id
             JOIN profiles other_p ON other_p.id = CASE WHEN o.requester_id = %s THEN o.provider_id ELSE o.requester_id END
-            ORDER BY COALESCE((SELECT MAX(m2.created_at) FROM messages m2 WHERE m2.conversation_id = c.id), c.created_at) DESC
+            LEFT JOIN LATERAL (
+              SELECT m.body, m.created_at, m.sender_id FROM messages m
+              WHERE m.conversation_id = c.id
+              ORDER BY m.created_at DESC LIMIT 1
+            ) lm ON TRUE
+            ORDER BY COALESCE(lm.created_at, c.created_at) DESC
             """,
             (user["id"], user["id"], user["id"]),
         ).fetchall()
@@ -61,12 +61,12 @@ def list_conversations(user: Dict[str, Any] = Depends(get_current_user)) -> Dict
                 {
                     "id": str(r["id"]),
                     "orderId": str(r["order_id"]),
-                    "order_id": str(r["order_id"]),
                     "orderStatus": r["order_status"],
-                    "order_status": r["order_status"],
                     "serviceTitle": r["service_title"],
                     "otherUserId": str(r["other_user_id"]),
                     "otherUserName": r["other_user_name"],
+                    "otherUserAvatarUrl": r["other_user_avatar_url"],
+                    "lastMessageSenderId": str(r["last_message_sender_id"]) if r["last_message_sender_id"] else None,
                     "unreadCount": int(r["unread_count"]),
                     "lastMessageBody": r["last_message_body"],
                     "lastMessageAt": r["last_message_at"].isoformat() if r["last_message_at"] else None,
@@ -74,6 +74,38 @@ def list_conversations(user: Dict[str, Any] = Depends(get_current_user)) -> Dict
                 }
                 for r in rows
             ]
+        }
+
+
+@router.get("/{conversation_id}")
+def get_conversation(conversation_id: str, user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
+    with db.get_conn() as conn:
+        r = conn.execute(
+            """
+            SELECT c.id, c.order_id, o.status AS order_status, s.service_title,
+                   o.requester_id, o.provider_id,
+                   other_p.id AS other_user_id, other_p.display_name AS other_user_name,
+                   other_p.avatar_url AS other_user_avatar_url
+            FROM conversations c
+            JOIN conversation_members cm ON cm.conversation_id = c.id AND cm.user_id = %s
+            JOIN orders o ON o.id = c.order_id
+            JOIN order_terms_snapshots s ON s.order_id = o.id
+            JOIN profiles other_p ON other_p.id = CASE WHEN o.requester_id = %s THEN o.provider_id ELSE o.requester_id END
+            WHERE c.id = %s
+            """,
+            (user["id"], user["id"], conversation_id),
+        ).fetchone()
+        conn.commit()
+        if not r:
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        return {
+            "id": str(r["id"]),
+            "orderId": str(r["order_id"]),
+            "orderStatus": r["order_status"],
+            "serviceTitle": r["service_title"],
+            "otherUserId": str(r["other_user_id"]),
+            "otherUserName": r["other_user_name"],
+            "otherUserAvatarUrl": r["other_user_avatar_url"],
         }
 
 
@@ -124,7 +156,6 @@ def list_messages(
                     "id": str(r["id"]),
                     "conversationId": str(r["conversation_id"]),
                     "senderId": str(r["sender_id"]),
-                    "sender_id": str(r["sender_id"]),
                     "senderName": r["sender_name"],
                     "clientMessageId": r["client_message_id"],
                     "body": r["body"],

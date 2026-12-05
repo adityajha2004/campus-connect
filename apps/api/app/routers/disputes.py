@@ -8,13 +8,14 @@ from fastapi import APIRouter, Depends, HTTPException
 from psycopg.errors import UniqueViolation
 from pydantic import BaseModel, Field
 
+from app.config import settings
 from app.core.idempotency import begin_idempotency, complete_idempotency
 from app.core.security import get_current_user
 from app.core.state_machines import assert_transition
 from app.database import db
 from app.services.events import emit_notification, enqueue_outbox_event
 
-router = APIRouter(prefix="/api/v1", tags=["disputes"])
+router = APIRouter(prefix=settings.API_PREFIX, tags=["disputes"])
 
 
 class DisputeReq(BaseModel):

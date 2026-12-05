@@ -49,6 +49,7 @@ class SlidingWindowRateLimiter:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._buckets: Dict[str, Deque[float]] = defaultdict(deque)
+        self._calls = 0
 
     def allow(self, key: str, limit: int, window_sec: float = 60.0) -> bool:
         now = time.monotonic()
@@ -60,7 +61,16 @@ class SlidingWindowRateLimiter:
             if len(dq) >= limit:
                 return False
             dq.append(now)
+            self._calls += 1
+            if self._calls % 1000 == 0:
+                self._prune(cutoff)
             return True
+
+    def _prune(self, cutoff: float) -> None:
+        """Drop idle buckets so long-running processes do not accumulate one deque per IP forever."""
+        stale = [k for k, dq in self._buckets.items() if not dq or dq[-1] < cutoff]
+        for k in stale:
+            self._buckets.pop(k, None)
 
     def clear(self) -> None:
         with self._lock:
@@ -94,11 +104,24 @@ def error_response(
     )
 
 
-def client_ip(request: Request) -> str:
+def client_ip(request: Request, trusted_proxy_hops: int = 0) -> str:
+    """
+    Resolve the caller IP. X-Forwarded-For is only honoured for the configured number of
+    trusted proxies: each proxy appends the address it saw, so the real client is the entry
+    `trusted_proxy_hops` positions from the right. Left-most entries are client-controlled
+    and are never trusted (prevents rate-limit evasion by spoofing the header).
+    """
+    peer = request.client.host if request.client else "unknown"
+    if trusted_proxy_hops <= 0:
+        return peer
     xff = request.headers.get("x-forwarded-for")
-    if xff:
-        return xff.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+    if not xff:
+        return peer
+    hops = [h.strip() for h in xff.split(",") if h.strip()]
+    if not hops:
+        return peer
+    idx = max(0, len(hops) - trusted_proxy_hops)
+    return hops[idx]
 
 
 def generate_request_id() -> str:

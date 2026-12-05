@@ -38,6 +38,12 @@ def round_half_up_bps(amount_paise: int, bps: int) -> int:
     return (amount_paise * bps + 5000) // 10000
 
 
+def format_inr(paise: int) -> str:
+    """Display-only INR formatting from integer paise (no float arithmetic): 1050 -> '₹10.50'."""
+    rupees, rem = divmod(int(paise), 100)
+    return f"₹{rupees:,}" if rem == 0 else f"₹{rupees:,}.{rem:02d}"
+
+
 def haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
     r = 6371.0
     dlat = math.radians(lat2 - lat1)
@@ -73,6 +79,18 @@ def verify_password(password: str, stored: Optional[str]) -> bool:
         return hmac.compare_digest(dk.hex(), expected)
     except Exception:
         return False
+
+
+# Pre-computed hash used to equalise login timing for unknown emails (prevents account enumeration).
+_DUMMY_PASSWORD_HASH = hash_password(secrets.token_hex(16))
+
+
+def verify_password_constant_time(password: str, stored: Optional[str]) -> bool:
+    """Verify a password, burning equivalent PBKDF2 work when no hash exists."""
+    if not stored:
+        verify_password(password, _DUMMY_PASSWORD_HASH)
+        return False
+    return verify_password(password, stored)
 
 
 def hash_token(raw_token: str) -> str:
@@ -166,8 +184,11 @@ def decode_jwt(token: str, expected_type: Optional[str] = "access") -> Dict[str,
                 raise ValueError("Missing required token type claim")
 
         return dict(payload)
+    except jwt.ExpiredSignatureError as exc:
+        raise HTTPException(status_code=401, detail="Authentication failed: token expired") from exc
     except Exception as exc:
-        raise HTTPException(status_code=401, detail=f"Authentication failed: {exc}") from exc
+        # Never echo decoder internals (algorithm/issuer/audience details) back to callers.
+        raise HTTPException(status_code=401, detail="Authentication failed: invalid token") from exc
 
 
 def resolve_user_from_token(

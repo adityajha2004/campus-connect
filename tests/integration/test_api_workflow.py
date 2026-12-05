@@ -5,6 +5,7 @@ import os
 import sys
 import unittest
 import uuid
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Tuple
 
@@ -99,7 +100,8 @@ class TestWorkflowIntegration(unittest.TestCase):
             ready_json = ready.json()
             assert ready_json["status"] == "ready"
             assert ready_json["database"] == "postgresql"
-            assert str(ready_json["latestMigration"]).startswith("0005_")
+            latest_file = sorted(p.name for p in (Path(__file__).resolve().parents[2] / "supabase" / "migrations").glob("*.sql"))[-1]
+            assert ready_json["latestMigration"] == latest_file
 
             req_user = _register_and_verify(
                 client,

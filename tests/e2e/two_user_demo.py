@@ -181,12 +181,12 @@ def main() -> None:
         api("POST", f"/orders/{oid1}/complete", {"completionNotes": "Completed all calculus exercises."}, token=tok_b)
         _, conf1 = api("POST", f"/orders/{oid1}/confirm", token=tok_a)
         assert conf1["status"] == "SETTLED"
-        assert conf1["settlement"]["provider_service_earnings_paise"] == 10000
-        assert conf1["settlement"]["provider_deposit_returned_paise"] == 1000
+        assert conf1["settlement"]["providerServiceEarningsPaise"] == 10000
+        assert conf1["settlement"]["providerDepositReturnedPaise"] == 1000
 
         api("POST", "/reviews", {"orderId": oid1, "rating": 5, "comment": "Excellent remote tutoring!"}, token=tok_a)
         _, rep_b = api("GET", f"/users/{uid_b}/reputation", token=tok_a)
-        assert rep_b["categories"][0]["avg_rating"] == 5.0
+        assert rep_b["categories"][0]["avgRating"] == 5.0
         print("[PASS] Scenario A: Complete successful service (INR 100 + INR 10 deposit, messaging, settlement, review)")
 
         # Scenario B — Dynamic Price Increase
@@ -208,7 +208,7 @@ def main() -> None:
         )
         api("POST", f"/tasks/{t2['id']}/publish", token=tok_a)
         st, t2_up = api("POST", f"/tasks/{t2['id']}/increase-price", {"newPricePaise": 15000, "expectedPriceVersion": 1}, token=tok_a)
-        assert st == 200 and t2_up["price_version"] == 2
+        assert st == 200 and t2_up["priceVersion"] == 2
         st_stale, _ = api("POST", f"/tasks/{t2['id']}/accept", {"expectedPriceVersion": 1, "idempotencyKey": "e2e-s2-stale"}, token=tok_b)
         assert st_stale == 409
         st_ok, acc2 = api("POST", f"/tasks/{t2['id']}/accept", {"expectedPriceVersion": 2, "idempotencyKey": "e2e-s2-ok"}, token=tok_b)
@@ -250,7 +250,7 @@ def main() -> None:
             token=admin_tok,
         )
         s3 = res3["settlement"]
-        assert s3["requester_refund_paise"] == 10000 and s3["requester_compensation_paise"] == 500 and s3["platform_default_allocation_paise"] == 500
+        assert s3["requesterRefundPaise"] == 10000 and s3["requesterCompensationPaise"] == 500 and s3["platformDefaultAllocationPaise"] == 500
         print("[PASS] Scenario C: Confirmed provider default (Requester INR 105, Platform INR 5)")
 
         # Scenario D — No-Fault Cancellation
@@ -284,7 +284,7 @@ def main() -> None:
         st_canc4, canc4 = api("POST", f"/orders/{oid4}/cancel", {"noFault": True}, token=tok_a)
         assert st_canc4 == 200, f"Scenario D no-fault cancellation failed: {st_canc4} {canc4}"
         s4 = canc4["settlement"]
-        assert s4["requester_refund_paise"] == 10000 and s4["provider_deposit_returned_paise"] == 1000 and s4["platform_default_allocation_paise"] == 0
+        assert s4["requesterRefundPaise"] == 10000 and s4["providerDepositReturnedPaise"] == 1000 and s4["platformDefaultAllocationPaise"] == 0
         print("[PASS] Scenario D: No-fault cancellation (Full refunds, INR 0 platform allocation)")
 
         # Scenario E & F — Partial Commitment + Automatic Expiration + Late Commitment Rejection

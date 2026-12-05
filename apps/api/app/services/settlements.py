@@ -20,17 +20,22 @@ from app.services.reputation import update_reputation_stats
 def _row_to_settlement_dict(row: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "id": str(row["id"]),
-        "order_id": str(row["order_id"]),
+        "orderId": str(row["order_id"]),
         "outcome": row["outcome"],
-        "provider_service_earnings_paise": int(row["provider_service_earnings_paise"]),
-        "provider_deposit_returned_paise": int(row["provider_deposit_returned_paise"]),
-        "requester_refund_paise": int(row["requester_refund_paise"]),
-        "requester_compensation_paise": int(row["requester_compensation_paise"]),
-        "platform_success_allocation_paise": int(row["platform_success_allocation_paise"]),
-        "platform_default_allocation_paise": int(row["platform_default_allocation_paise"]),
-        "transaction_group_id": str(row["transaction_group_id"]),
-        "created_at": row["created_at"].isoformat(),
+        "providerServiceEarningsPaise": int(row["provider_service_earnings_paise"]),
+        "providerDepositReturnedPaise": int(row["provider_deposit_returned_paise"]),
+        "requesterRefundPaise": int(row["requester_refund_paise"]),
+        "requesterCompensationPaise": int(row["requester_compensation_paise"]),
+        "platformSuccessAllocationPaise": int(row["platform_success_allocation_paise"]),
+        "platformDefaultAllocationPaise": int(row["platform_default_allocation_paise"]),
+        "transactionGroupId": str(row["transaction_group_id"]),
+        "createdAt": row["created_at"].isoformat(),
     }
+
+
+def settlement_to_dict(row: Dict[str, Any]) -> Dict[str, Any]:
+    """Public camelCase projection of a settlements row."""
+    return _row_to_settlement_dict(row)
 
 
 def check_and_activate_order(conn: psycopg.Connection[Any], order_id: str) -> bool:
@@ -549,13 +554,29 @@ def cancel_active_order(
         )
 
     if o["status"] in ("CONFIRMED", "IN_PROGRESS"):
-        outcome = "NO_FAULT_CANCELLATION" if no_fault else "REQUESTER_CANCELLATION"
+        is_provider = str(o["provider_id"]) == actor["id"]
+        if is_provider and not no_fault:
+            # Provider explicitly withdraws from a committed booking: confirmed provider default
+            # (requester refunded + compensated from the forfeited deposit).
+            outcome = "PROVIDER_DEFAULT"
+        elif o["status"] == "IN_PROGRESS" and actor["role"] != "ADMIN":
+            # Once service has started neither side can unilaterally unwind it penalty-free:
+            # the provider may withdraw (deposit forfeited); otherwise use completion or a dispute.
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Service already started: the provider can submit completion or withdraw "
+                    "(noFault=false, forfeits the simulated deposit); either party can open a dispute"
+                ),
+            )
+        else:
+            outcome = "NO_FAULT_CANCELLATION" if no_fault else "REQUESTER_CANCELLATION"
         settlement = execute_settlement(conn, order_id, outcome, f"settle-cancel-{order_id}")
         conn.execute(
             "UPDATE orders SET cancelled_by = %s, cancellation_reason = %s WHERE id = %s",
             (actor["id"], reason, order_id),
         )
-        return {"orderId": order_id, "status": "REFUNDED", "settlement": settlement}
+        return {"orderId": order_id, "status": "REFUNDED", "outcome": outcome, "settlement": settlement}
 
     # RESERVED or AWAITING_COMMITMENTS: release ONLY actual committed funds
     assert_transition("order", o["status"], "CANCELLED")

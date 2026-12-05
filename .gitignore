@@ -22,3 +22,6 @@ coverage/
 next-env.d.ts
 playwright-report/
 test-results/
+.data/
+.mypy_cache/
+.ruff_cache/

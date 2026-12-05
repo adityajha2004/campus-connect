@@ -3,19 +3,23 @@ Durable PostgreSQL worker for:
 1. Expiring overdue reservations (`RESERVED` / `AWAITING_COMMITMENTS`), releasing ONLY actual
    committed funds (including optional requester fees), and reopening valid tasks.
 2. Expiring overdue `OPEN` tasks.
-3. Tracking completion-review deadlines without wrongly penalizing providers for requester silence.
+3. Tracking completion-review deadlines without wrongly penalizing providers for requester silence:
+   the requester is reminded at the deadline, and if they stay silent for the configured grace
+   period the order is auto-confirmed (settled as a successful completion) so provider earnings
+   are never frozen indefinitely. Open disputes always take precedence.
 Safe for concurrent multi-worker execution via `FOR UPDATE SKIP LOCKED`.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict
 
 import psycopg
 
+from app.config import settings
 from app.core.state_machines import assert_transition
 from app.services.events import emit_notification, enqueue_outbox_event
-from app.services.settlements import release_incomplete_commitments
+from app.services.settlements import execute_settlement, release_incomplete_commitments
 
 
 def expire_overdue_reservations_and_tasks(
@@ -130,7 +134,7 @@ def expire_overdue_reservations_and_tasks(
     # Completion-review deadline reminders / admin escalation (NEVER penalizes provider for requester silence)
     review_overdue = conn.execute(
         """
-        SELECT id, requester_id, provider_id FROM orders
+        SELECT id, requester_id, provider_id, completion_review_deadline_at FROM orders
         WHERE status = 'COMPLETION_SUBMITTED'
           AND completion_review_deadline_at IS NOT NULL
           AND completion_review_deadline_at <= %s
@@ -141,8 +145,24 @@ def expire_overdue_reservations_and_tasks(
         (now, batch_size),
     ).fetchall()
     review_reminders = 0
+    auto_confirmed = 0
+    grace = settings.COMPLETION_AUTO_CONFIRM_GRACE_SEC
     for r in review_overdue:
         oid = str(r["id"])
+        if grace > 0 and r["completion_review_deadline_at"] + timedelta(seconds=grace) <= now:
+            conn.execute("UPDATE orders SET completed_at = NOW(), updated_at = NOW() WHERE id = %s", (oid,))
+            execute_settlement(conn, oid, "SUCCESSFUL_COMPLETION", f"settle-success-{oid}")
+            emit_notification(
+                conn,
+                str(r["requester_id"]),
+                "ORDER_AUTO_CONFIRMED",
+                "Order Auto-Confirmed",
+                "The review window and grace period elapsed without a response, so the order was confirmed automatically.",
+                {"orderId": oid},
+                dedupe_key=f"auto-conf-req-{oid}",
+            )
+            auto_confirmed += 1
+            continue
         notif = emit_notification(
             conn,
             str(r["requester_id"]),
@@ -169,4 +189,5 @@ def expire_overdue_reservations_and_tasks(
         "reopenedTasks": reopened_tasks,
         "expiredTasks": len(expired_tasks_rows),
         "reviewDeadlinesNotified": review_reminders,
+        "autoConfirmedOrders": auto_confirmed,
     }

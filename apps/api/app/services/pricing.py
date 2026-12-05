@@ -8,7 +8,7 @@ import psycopg
 from fastapi import HTTPException
 
 from app.config import settings
-from app.core.security import round_half_up_bps
+from app.core.security import format_inr, round_half_up_bps
 from app.services.events import emit_notification, enqueue_outbox_event
 
 
@@ -98,7 +98,7 @@ def increase_task_price(
             pid,
             "TASK_PRICE_INCREASED",
             "Price Increased",
-            f"Offered price updated to ₹{new_price_paise / 100:.0f}",
+            f"Offered price updated to {format_inr(new_price_paise)}",
             {"taskId": task_id, "newPricePaise": new_price_paise, "priceVersion": next_ver},
             dedupe_key=f"price-{task_id}-v{next_ver}-{pid}",
         )

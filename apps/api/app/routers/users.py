@@ -1,14 +1,17 @@
 """Colleges, Categories, Profiles, Preferences, Availability, Verification, Blocking & Reports."""
 from __future__ import annotations
 
+import hmac
+import secrets
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 import psycopg
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.config import settings
-from app.core.security import get_current_user, get_current_user_allow_restricted
+from app.core.security import get_current_user, get_current_user_allow_restricted, hash_token
 from app.database import db
 from app.services.audit import record_audit_log
 from app.services.availability import (
@@ -16,17 +19,29 @@ from app.services.availability import (
     update_ephemeral_presence,
     update_user_availability,
 )
+from app.services.email import send_verification_code_email
 
-router = APIRouter(prefix="/api/v1", tags=["users"])
+router = APIRouter(prefix=settings.API_PREFIX, tags=["users"])
 
 
 class VerifyReq(BaseModel):
     method: str = "DEMO_SYNTHETIC"
-    institutionalEmail: Optional[str] = None
+    institutionalEmail: Optional[str] = Field(default=None, max_length=160)
+
+
+class EmailVerificationStartReq(BaseModel):
+    institutionalEmail: str = Field(min_length=5, max_length=160)
+
+
+class EmailVerificationConfirmReq(BaseModel):
+    code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
 
 
 class UpdateProfileReq(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
     displayName: Optional[str] = Field(default=None, min_length=2, max_length=80)
+    bio: Optional[str] = Field(default=None, max_length=280)
     department: Optional[str] = Field(default=None, max_length=80)
     graduationYear: Optional[int] = Field(default=None, ge=2024, le=2035)
     syntheticZoneCode: Optional[str] = Field(default=None, max_length=32)
@@ -183,6 +198,9 @@ def _build_me_payload(conn: psycopg.Connection[Any], user_id: str) -> Dict[str, 
         "id": str(u["id"]),
         "email": u["email"],
         "displayName": u["display_name"],
+        "avatarUrl": u.get("avatar_url"),
+        "bio": u.get("bio"),
+        "emailVerified": bool(u.get("email_verified")),
         "collegeId": str(u["college_id"]),
         "collegeName": college["name"] if college else None,
         "collegeCity": college["city"] if college else None,
@@ -207,6 +225,11 @@ def _build_me_payload(conn: psycopg.Connection[Any], user_id: str) -> Dict[str, 
         "completedOrdersCount": int(rep["total_completed_orders"]) if rep else 0,
         "isActive": bool(u["is_active"]),
         "marketplaceRestricted": bool(u["marketplace_restricted"]),
+        "createdAt": u["created_at"].isoformat(),
+        "capabilities": {
+            "syntheticVerification": bool(settings.DEMO_MODE and settings.ALLOW_SYNTHETIC_VERIFICATION),
+            "demoMode": bool(settings.DEMO_MODE),
+        },
     }
 
 
@@ -224,9 +247,9 @@ def get_public_profile(target_id: str, user: Dict[str, Any] = Depends(get_curren
     with db.get_conn() as conn:
         row = conn.execute(
             """
-            SELECT p.id, p.display_name, p.college_id, c.name AS college_name,
+            SELECT p.id, p.display_name, p.avatar_url, p.bio, p.college_id, c.name AS college_name,
                    p.department, p.graduation_year, p.verification_status,
-                   p.availability_status, p.synthetic_zone_code
+                   p.availability_status, p.synthetic_zone_code, p.created_at
             FROM profiles p
             JOIN colleges c ON c.id = p.college_id
             WHERE p.id = %s AND p.is_active = TRUE
@@ -241,6 +264,9 @@ def get_public_profile(target_id: str, user: Dict[str, Any] = Depends(get_curren
         return {
             "id": str(row["id"]),
             "displayName": row["display_name"],
+            "avatarUrl": row["avatar_url"],
+            "bio": row["bio"],
+            "memberSince": row["created_at"].isoformat(),
             "collegeId": str(row["college_id"]),
             "collegeName": row["college_name"],
             "department": row["department"],
@@ -271,6 +297,8 @@ def update_me(body: Dict[str, Any], user: Dict[str, Any] = Depends(get_current_u
         "passwordHash",
         "password_hash",
         "email",
+        "avatarUrl",
+        "avatar_url",
     ):
         if forbidden in body:
             raise HTTPException(status_code=403, detail=f"Field '{forbidden}' is strictly server-controlled")
@@ -294,6 +322,7 @@ def update_me(body: Dict[str, Any], user: Dict[str, Any] = Depends(get_current_u
             """
             UPDATE profiles
             SET display_name = COALESCE(%s, display_name),
+                bio = CASE WHEN %s THEN NULLIF(%s, '') ELSE bio END,
                 department = COALESCE(%s, department),
                 graduation_year = COALESCE(%s, graduation_year),
                 synthetic_zone_code = COALESCE(%s, synthetic_zone_code),
@@ -302,7 +331,17 @@ def update_me(body: Dict[str, Any], user: Dict[str, Any] = Depends(get_current_u
                 updated_at = NOW()
             WHERE id = %s
             """,
-            (req.displayName, req.department, req.graduationYear, zone_code, lat, lng, user["id"]),
+            (
+                req.displayName.strip() if req.displayName else None,
+                "bio" in body,
+                (req.bio or "").strip(),
+                req.department,
+                req.graduationYear,
+                zone_code,
+                lat,
+                lng,
+                user["id"],
+            ),
         )
 
         if req.skills is not None:
@@ -432,6 +471,13 @@ def verification_submit(
 ) -> Dict[str, Any]:
     if req.method not in ("DEMO_SYNTHETIC", "INSTITUTIONAL_EMAIL", "ADMIN_MANUAL"):
         raise HTTPException(status_code=400, detail="Unsupported verification method")
+    if user["verification_status"] == "VERIFIED":
+        raise HTTPException(status_code=409, detail="Account is already verified")
+    if req.method == "INSTITUTIONAL_EMAIL":
+        raise HTTPException(
+            status_code=400,
+            detail="Use /verification/email/start and /verification/email/confirm for institutional email verification",
+        )
 
     next_status = "PENDING"
     if req.method == "DEMO_SYNTHETIC":
@@ -465,6 +511,135 @@ def verification_submit(
         return {"status": next_status, "method": req.method}
 
     return db.run_in_transaction(_tx)
+
+
+def _college_domains(conn: psycopg.Connection[Any], college_id: str) -> List[str]:
+    rows = conn.execute(
+        "SELECT domain FROM college_domains WHERE college_id = %s AND is_active = TRUE",
+        (college_id,),
+    ).fetchall()
+    return [str(r["domain"]).lower() for r in rows]
+
+
+def _email_matches_domain(email: str, domains: List[str]) -> bool:
+    host = email.rsplit("@", 1)[-1].lower()
+    return any(host == d or host.endswith("." + d) for d in domains)
+
+
+@router.post("/verification/email/start")
+def start_email_verification(
+    req: EmailVerificationStartReq,
+    user: Dict[str, Any] = Depends(get_current_user),
+) -> Dict[str, Any]:
+    """Send a 6-digit code to an institutional address on the user's college domain."""
+    if user["verification_status"] == "VERIFIED":
+        raise HTTPException(status_code=409, detail="Account is already verified")
+    email = req.institutionalEmail.strip().lower()
+    if "@" not in email:
+        raise HTTPException(status_code=400, detail="Valid institutional email required")
+
+    def _tx(conn: psycopg.Connection[Any]) -> str:
+        domains = _college_domains(conn, user["college_id"])
+        if not domains:
+            raise HTTPException(status_code=409, detail="Your college has no approved email domains; request manual review")
+        if not _email_matches_domain(email, domains):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Email must belong to your college domain ({', '.join(domains)})",
+            )
+        recent = conn.execute(
+            """
+            SELECT COUNT(*) AS c FROM email_verification_codes
+            WHERE user_id = %s AND created_at > NOW() - INTERVAL '1 hour'
+            """,
+            (user["id"],),
+        ).fetchone()
+        if recent and int(recent["c"]) >= 5:
+            raise HTTPException(status_code=429, detail="Too many verification codes requested; try again later")
+        conn.execute(
+            "UPDATE email_verification_codes SET used_at = NOW() WHERE user_id = %s AND used_at IS NULL",
+            (user["id"],),
+        )
+        code = f"{secrets.randbelow(1_000_000):06d}"
+        conn.execute(
+            """
+            INSERT INTO email_verification_codes (user_id, institutional_email, code_hash, expires_at)
+            VALUES (%s, %s, %s, %s)
+            """,
+            (
+                user["id"],
+                email,
+                hash_token(f"{user['id']}:{code}"),
+                datetime.now(timezone.utc) + timedelta(seconds=settings.VERIFICATION_CODE_TTL_SEC),
+            ),
+        )
+        conn.execute(
+            "UPDATE profiles SET verification_status = 'PENDING', updated_at = NOW() WHERE id = %s AND verification_status <> 'VERIFIED'",
+            (user["id"],),
+        )
+        return code
+
+    code = db.run_in_transaction(_tx)
+    send_verification_code_email(email, code)
+    return {"sent": True, "institutionalEmail": email, "expiresInSeconds": settings.VERIFICATION_CODE_TTL_SEC}
+
+
+@router.post("/verification/email/confirm")
+def confirm_email_verification(
+    req: EmailVerificationConfirmReq,
+    user: Dict[str, Any] = Depends(get_current_user),
+) -> Dict[str, Any]:
+    def _tx(conn: psycopg.Connection[Any]) -> Dict[str, Any]:
+        row = conn.execute(
+            """
+            SELECT * FROM email_verification_codes
+            WHERE user_id = %s AND used_at IS NULL
+            ORDER BY created_at DESC LIMIT 1
+            FOR UPDATE
+            """,
+            (user["id"],),
+        ).fetchone()
+        if not row or row["expires_at"] <= datetime.now(timezone.utc):
+            raise HTTPException(status_code=400, detail="No active verification code; request a new one")
+        if int(row["attempts"]) >= settings.VERIFICATION_CODE_MAX_ATTEMPTS:
+            conn.execute("UPDATE email_verification_codes SET used_at = NOW() WHERE id = %s", (row["id"],))
+            return {"_locked": True}
+        expected = hash_token(f"{user['id']}:{req.code}")
+        if not hmac.compare_digest(expected, row["code_hash"]):
+            conn.execute("UPDATE email_verification_codes SET attempts = attempts + 1 WHERE id = %s", (row["id"],))
+            return {"_invalid": True, "remaining": settings.VERIFICATION_CODE_MAX_ATTEMPTS - int(row["attempts"]) - 1}
+
+        conn.execute("UPDATE email_verification_codes SET used_at = NOW() WHERE id = %s", (row["id"],))
+        conn.execute(
+            """
+            INSERT INTO student_verifications (user_id, method, status, institutional_email)
+            VALUES (%s, 'INSTITUTIONAL_EMAIL', 'VERIFIED', %s)
+            """,
+            (user["id"], row["institutional_email"]),
+        )
+        conn.execute(
+            "UPDATE profiles SET verification_status = 'VERIFIED', updated_at = NOW() WHERE id = %s",
+            (user["id"],),
+        )
+        record_audit_log(
+            conn,
+            actor_id=user["id"],
+            action="VERIFICATION_SUBMITTED",
+            entity_type="PROFILE",
+            entity_id=user["id"],
+            metadata={"method": "INSTITUTIONAL_EMAIL", "status": "VERIFIED"},
+        )
+        return {"status": "VERIFIED", "method": "INSTITUTIONAL_EMAIL"}
+
+    result = db.run_in_transaction(_tx)
+    if result.get("_locked"):
+        raise HTTPException(status_code=429, detail="Too many incorrect attempts; request a new code")
+    if result.get("_invalid"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Incorrect code ({max(0, int(result['remaining']))} attempts remaining)",
+        )
+    return result
 
 
 @router.get("/users/me/blocks")

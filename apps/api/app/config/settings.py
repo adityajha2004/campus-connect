@@ -62,16 +62,55 @@ DB_POOL_MAX_SIZE = int(os.getenv("DB_POOL_MAX_SIZE", "20"))
 DB_CONNECT_TIMEOUT_SEC = int(os.getenv("DB_CONNECT_TIMEOUT_SEC", "5"))
 DB_STATEMENT_TIMEOUT_MS = int(os.getenv("DB_STATEMENT_TIMEOUT_MS", "15000"))
 
+RUN_MIGRATIONS_ON_STARTUP = os.getenv("RUN_MIGRATIONS_ON_STARTUP", "true").lower() == "true"
+
 _RAW_CORS = os.getenv(
     "CORS_ORIGINS",
     "http://localhost:3000,http://localhost:8081,http://localhost:19006",
 )
 CORS_ORIGINS: List[str] = [o.strip() for o in _RAW_CORS.split(",") if o.strip()]
 
+API_PREFIX = "/" + os.getenv("API_PREFIX", "api/v1").strip("/")
+
+# Public base URL of this API (used to build absolute URLs for locally stored uploads)
+PUBLIC_API_BASE_URL = os.getenv("PUBLIC_API_BASE_URL", "").strip().rstrip("/")
+
+# Number of trusted reverse proxies in front of the API (Render/Fly/Railway = 1).
+# Used to pick the real client IP out of X-Forwarded-For without trusting spoofed entries.
+TRUSTED_PROXY_HOPS = int(os.getenv("TRUSTED_PROXY_HOPS", "1" if IS_HOSTED_OR_PROD else "0"))
+
 # Request body size & rate limits
-MAX_REQUEST_BODY_BYTES = int(os.getenv("MAX_REQUEST_BODY_BYTES", str(1024 * 1024)))  # 1 MiB
+MAX_REQUEST_BODY_BYTES = int(os.getenv("MAX_REQUEST_BODY_BYTES", str(1024 * 1024)))  # 1 MiB JSON bodies
+MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(5 * 1024 * 1024)))  # 5 MiB images
+MAX_TASK_PHOTOS = int(os.getenv("MAX_TASK_PHOTOS", "4"))
 RATE_LIMIT_AUTH_PER_MIN = int(os.getenv("RATE_LIMIT_AUTH_PER_MIN", "30" if IS_HOSTED_OR_PROD else "300"))
 RATE_LIMIT_API_PER_MIN = int(os.getenv("RATE_LIMIT_API_PER_MIN", "240" if IS_HOSTED_OR_PROD else "2000"))
+
+# Media storage: "local" (disk, served by the API) or "supabase" (Supabase Storage public bucket)
+STORAGE_BACKEND = os.getenv("STORAGE_BACKEND", "supabase" if IS_HOSTED_OR_PROD else "local").strip().lower()
+STORAGE_BUCKET = os.getenv("STORAGE_BUCKET", "campusconnect-public").strip()
+LOCAL_UPLOAD_DIR = os.getenv(
+    "LOCAL_UPLOAD_DIR", str(Path(__file__).resolve().parents[4] / ".data" / "uploads")
+).strip()
+
+# Transactional email (password reset + institutional verification codes)
+# EMAIL_PROVIDER: "resend" | "smtp" | "log" (log prints codes to server logs; dev/test only)
+EMAIL_PROVIDER = os.getenv("EMAIL_PROVIDER", "log" if IS_DEV_OR_TEST else "resend").strip().lower()
+EMAIL_FROM = os.getenv("EMAIL_FROM", "CampusConnect <no-reply@campusconnect.app>").strip()
+RESEND_API_KEY = os.getenv("RESEND_API_KEY", "").strip()
+SMTP_HOST = os.getenv("SMTP_HOST", "").strip()
+SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
+SMTP_USERNAME = os.getenv("SMTP_USERNAME", "").strip()
+SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "").strip()
+SMTP_USE_TLS = os.getenv("SMTP_USE_TLS", "true").lower() == "true"
+VERIFICATION_CODE_TTL_SEC = int(os.getenv("VERIFICATION_CODE_TTL_SEC", "900"))
+VERIFICATION_CODE_MAX_ATTEMPTS = int(os.getenv("VERIFICATION_CODE_MAX_ATTEMPTS", "5"))
+
+# Expo push notifications (works without an access token; set one if you enabled push security)
+PUSH_ENABLED = os.getenv("PUSH_ENABLED", "false" if APP_ENV == "test" else "true").lower() == "true"
+EXPO_PUSH_URL = os.getenv("EXPO_PUSH_URL", "https://exp.host/--/api/v2/push/send").strip()
+EXPO_PUSH_ACCESS_TOKEN = os.getenv("EXPO_PUSH_ACCESS_TOKEN", "").strip()
+PUSH_MAX_ATTEMPTS = int(os.getenv("PUSH_MAX_ATTEMPTS", "3"))
 
 # Financial Policy (Integer Paise & Basis Points: 10000 = 100%)
 FINANCIAL_POLICY_VERSION = os.getenv("FINANCIAL_POLICY_VERSION", "v1")
@@ -85,6 +124,10 @@ MAX_PRICE_PAISE = int(os.getenv("MAX_TASK_PRICE_PAISE", "5000000"))
 # Timeouts & Deadlines (seconds)
 RESERVATION_TIMEOUT_SEC = int(os.getenv("RESERVATION_TIMEOUT_SECONDS", "900"))
 COMPLETION_REVIEW_WINDOW_SEC = int(os.getenv("COMPLETION_REVIEW_WINDOW_SECONDS", "172800"))
+# After the review deadline the requester is reminded; if they stay silent for this extra
+# grace period the worker auto-confirms so providers are never left unpaid indefinitely.
+# Set to 0 to disable auto-confirmation (orders then wait for the requester or an admin).
+COMPLETION_AUTO_CONFIRM_GRACE_SEC = int(os.getenv("COMPLETION_AUTO_CONFIRM_GRACE_SECONDS", "86400"))
 PRESENCE_EXPIRATION_SEC = int(os.getenv("PRESENCE_EXPIRATION_SECONDS", "120"))
 
 # Matching & Reputation Priors
@@ -94,9 +137,39 @@ RELIABILITY_ALPHA = float(os.getenv("RELIABILITY_PRIOR_ALPHA", "4"))
 RELIABILITY_BETA = float(os.getenv("RELIABILITY_PRIOR_BETA", "1"))
 PROXIMITY_SCALE_KM = float(os.getenv("PROXIMITY_DISTANCE_SCALE_KM", "2.5"))
 
+
+def _weight(name: str, default: str) -> float:
+    value = float(os.getenv(name, default))
+    if not 0.0 <= value <= 1.0:
+        raise RuntimeError(f"{name} must be within [0, 1]")
+    return value
+
+
+# Matching weights (initial engineering heuristics; tunable per deployment)
+MATCH_PROVIDER_WEIGHTS = {
+    "reputation": _weight("MATCH_PROVIDER_W_REPUTATION", "0.25"),
+    "proximity": _weight("MATCH_PROVIDER_W_PROXIMITY", "0.20"),
+    "availability": _weight("MATCH_PROVIDER_W_AVAILABILITY", "0.20"),
+    "skill": _weight("MATCH_PROVIDER_W_SKILL", "0.15"),
+    "reliability": _weight("MATCH_PROVIDER_W_RELIABILITY", "0.15"),
+    "response": _weight("MATCH_PROVIDER_W_RESPONSE", "0.05"),
+}
+MATCH_REQUEST_WEIGHTS = {
+    "category": _weight("MATCH_REQUEST_W_CATEGORY", "0.25"),
+    "skill": _weight("MATCH_REQUEST_W_SKILL", "0.20"),
+    "availability": _weight("MATCH_REQUEST_W_AVAILABILITY", "0.20"),
+    "proximity": _weight("MATCH_REQUEST_W_PROXIMITY", "0.15"),
+    "freshness": _weight("MATCH_REQUEST_W_FRESHNESS", "0.10"),
+    "price": _weight("MATCH_REQUEST_W_PRICE", "0.10"),
+}
+
 # Outbox & Worker Settings
 WORKER_POLL_INTERVAL_SEC = float(os.getenv("WORKER_POLL_INTERVAL_SEC", "2.0"))
 WORKER_BATCH_SIZE = int(os.getenv("WORKER_BATCH_SIZE", "50"))
+# Run the background worker loop inside the API process (single-service hosting, e.g. Render free tier).
+RUN_EMBEDDED_WORKER = os.getenv("RUN_EMBEDDED_WORKER", "false").lower() == "true"
+HOUSEKEEPING_INTERVAL_SEC = int(os.getenv("HOUSEKEEPING_INTERVAL_SEC", "3600"))
+OUTBOX_RETENTION_DAYS = int(os.getenv("OUTBOX_RETENTION_DAYS", "14"))
 
 PROHIBITED_KEYWORDS = [
     "exam impersonation",
@@ -111,6 +184,8 @@ PROHIBITED_KEYWORDS = [
     "impersonate student",
     "do my online quiz",
     "complete my graded exam",
+    "fake id",
+    "fake medical certificate",
 ]
 
 
@@ -143,6 +218,24 @@ def validate_runtime_settings() -> None:
             raise RuntimeError("FATAL SECURITY ERROR: Default demonstration admin password forbidden in hosted environments.")
         if BOOTSTRAP_INVITE_CODE == "FOUNDERS-2026":
             raise RuntimeError("FATAL SECURITY ERROR: Public template invite code forbidden in hosted environments.")
+
+    if STORAGE_BACKEND not in ("local", "supabase"):
+        raise RuntimeError("FATAL CONFIGURATION ERROR: STORAGE_BACKEND must be 'local' or 'supabase'.")
+    if STORAGE_BACKEND == "supabase" and not (SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY):
+        raise RuntimeError(
+            "FATAL CONFIGURATION ERROR: STORAGE_BACKEND=supabase requires SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY."
+        )
+    if EMAIL_PROVIDER not in ("resend", "smtp", "log"):
+        raise RuntimeError("FATAL CONFIGURATION ERROR: EMAIL_PROVIDER must be 'resend', 'smtp' or 'log'.")
+    if EMAIL_PROVIDER == "resend" and not RESEND_API_KEY:
+        raise RuntimeError("FATAL CONFIGURATION ERROR: EMAIL_PROVIDER=resend requires RESEND_API_KEY.")
+    if EMAIL_PROVIDER == "smtp" and not SMTP_HOST:
+        raise RuntimeError("FATAL CONFIGURATION ERROR: EMAIL_PROVIDER=smtp requires SMTP_HOST.")
+    if APP_ENV == "production" and EMAIL_PROVIDER == "log":
+        raise RuntimeError(
+            "FATAL CONFIGURATION ERROR: EMAIL_PROVIDER=log would silently drop password-reset and "
+            "verification emails in production. Configure resend or smtp."
+        )
 
 
 validate_runtime_settings()

@@ -6,6 +6,7 @@ local/disposable PostgreSQL targets only, and seeds fictional demo entities.
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -20,6 +21,12 @@ from app.core.security import hash_password
 REPO_ROOT = Path(__file__).resolve().parents[4]
 MIGRATIONS_DIR = REPO_ROOT / "supabase" / "migrations"
 SEED_FILE = REPO_ROOT / "supabase" / "seed.sql"
+
+logger = logging.getLogger("campusconnect.migrations")
+
+# Arbitrary constant key for pg_advisory_lock so concurrent API/worker boots never
+# race each other while applying migrations or seed data.
+_MIGRATION_LOCK_KEY = 0x0C4A_C0DE
 
 
 def _connect_direct(database_url: Optional[str] = None) -> psycopg.Connection[Dict[str, Any]]:
@@ -52,27 +59,40 @@ def apply_migrations(database_url: Optional[str] = None) -> List[str]:
     """Apply all unapplied SQL migrations in deterministic filename order."""
     applied_now: List[str] = []
     with _connect_direct(database_url) as conn:
-        _ensure_migrations_table(conn)
-        rows = conn.execute("SELECT version, checksum FROM schema_migrations").fetchall()
-        applied = {r["version"]: r["checksum"] for r in rows}
+        conn.execute("SELECT pg_advisory_lock(%s)", (_MIGRATION_LOCK_KEY,))
+        conn.commit()
+        try:
+            _ensure_migrations_table(conn)
+            rows = conn.execute("SELECT version, checksum FROM schema_migrations").fetchall()
+            applied = {r["version"]: r["checksum"] for r in rows}
 
-        for path in list_migration_files():
-            version = path.name
-            sql = path.read_text(encoding="utf-8")
-            checksum = hashlib.sha256(sql.encode("utf-8")).hexdigest()
-            if version in applied:
-                continue
-            try:
-                conn.execute(sql)
-                conn.execute(
-                    "INSERT INTO schema_migrations (version, checksum) VALUES (%s, %s) ON CONFLICT (version) DO NOTHING",
-                    (version, checksum),
-                )
-                conn.commit()
-                applied_now.append(version)
-            except Exception:
-                conn.rollback()
-                raise
+            for path in list_migration_files():
+                version = path.name
+                sql = path.read_text(encoding="utf-8")
+                checksum = hashlib.sha256(sql.encode("utf-8")).hexdigest()
+                if version in applied:
+                    if applied[version] != checksum:
+                        logger.warning(
+                            "Migration %s was modified after being applied (checksum drift). "
+                            "Create a new migration instead of editing applied ones.",
+                            version,
+                        )
+                    continue
+                try:
+                    conn.execute(sql)
+                    conn.execute(
+                        "INSERT INTO schema_migrations (version, checksum) VALUES (%s, %s) ON CONFLICT (version) DO NOTHING",
+                        (version, checksum),
+                    )
+                    conn.commit()
+                    applied_now.append(version)
+                    logger.info("Applied migration %s", version)
+                except Exception:
+                    conn.rollback()
+                    raise
+        finally:
+            conn.execute("SELECT pg_advisory_unlock(%s)", (_MIGRATION_LOCK_KEY,))
+            conn.commit()
     return applied_now
 
 
@@ -83,6 +103,7 @@ def seed_database(database_url: Optional[str] = None) -> None:
     seed_sql = SEED_FILE.read_text(encoding="utf-8")
     with _connect_direct(database_url) as conn:
         try:
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (_MIGRATION_LOCK_KEY,))
             conn.execute(seed_sql)
             # Ensure active financial policy matches settings if customized
             conn.execute(

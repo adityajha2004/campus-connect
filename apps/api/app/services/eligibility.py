@@ -130,8 +130,8 @@ def check_provider_booking_eligibility(
 
     # Service mode vs provider availability status
     avail = provider.get("availability_status", "UNAVAILABLE")
-    if avail == "UNAVAILABLE":
-        raise HTTPException(status_code=409, detail="Provider availability status is UNAVAILABLE")
+    if avail in ("UNAVAILABLE", "BUSY"):
+        raise HTTPException(status_code=409, detail=f"Provider availability status is {avail}; set AVAILABLE to accept requests")
     if avail == "REMOTE_ONLY" and task["service_mode"] != "REMOTE":
         raise HTTPException(status_code=409, detail="Provider is set to REMOTE_ONLY for on-campus/hybrid requests")
 

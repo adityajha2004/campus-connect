@@ -15,6 +15,7 @@ from psycopg.types.json import Jsonb
 
 from app.config import settings
 from app.database import db
+from app.services.push import should_queue_push
 
 logger = logging.getLogger("campusconnect.events")
 
@@ -54,11 +55,27 @@ def _push_to_local_subscribers(event: Dict[str, Any], recipient_user_ids: Sequen
     for uid, queues in targets.items():
         for q in queues:
             try:
-                loop.call_soon_threadsafe(q.put_nowait, event)
+                loop.call_soon_threadsafe(_offer_event, q, event)
                 delivered += 1
             except RuntimeError:
                 pass
     return delivered
+
+
+def _offer_event(q: "asyncio.Queue[Dict[str, Any]]", event: Dict[str, Any]) -> None:
+    """Enqueue without ever raising inside the event loop; drop the oldest event when a slow
+    client's buffer is full (the client recovers it through sequence-based catch-up)."""
+    try:
+        q.put_nowait(event)
+    except asyncio.QueueFull:
+        try:
+            q.get_nowait()
+        except asyncio.QueueEmpty:
+            pass
+        try:
+            q.put_nowait(event)
+        except asyncio.QueueFull:
+            pass
 
 
 def enqueue_outbox_event(
@@ -123,14 +140,15 @@ def emit_notification(
         if event_type in (pref["muted_event_types"] or []):
             return None
 
+    push_status = "PENDING" if should_queue_push(conn, str(user_id)) else "SKIPPED"
     row = conn.execute(
         """
-        INSERT INTO notifications (user_id, event_type, dedupe_key, title, body, payload, is_read)
-        VALUES (%s, %s, %s, %s, %s, %s, FALSE)
+        INSERT INTO notifications (user_id, event_type, dedupe_key, title, body, payload, is_read, push_status)
+        VALUES (%s, %s, %s, %s, %s, %s, FALSE, %s)
         ON CONFLICT (user_id, dedupe_key) DO NOTHING
         RETURNING id, created_at
         """,
-        (str(user_id), event_type, dedupe_key, title, body, Jsonb(payload)),
+        (str(user_id), event_type, dedupe_key, title, body, Jsonb(payload), push_status),
     ).fetchone()
     if not row:
         return None
